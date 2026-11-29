@@ -1293,6 +1293,210 @@ def Input.needsBundle (row : Performance Item) : Bool :=
       mycobacterialTest test || (test.major == 6 && [12, 27].contains test.suffix)
   | _ => false
 
+/-- 日次の外側のキーと、点数評価に使う区分別経路を区別する。 -/
+inductive BundleDayPath where
+  | key | tumorSimple | tumorComplex | geneticCollection | unconnected
+  deriving DecidableEq, Repr
+
+structure BundleEntry where
+  clause : String
+  sources : List SourceRef
+  route : BundleRoute
+  path : BundleDayPath
+  deriving DecidableEq
+
+/-- 22条項群。D004-2の二系列は同じ採取キーを共有し、内側で分かれる。
+D006-4も採取IDを外側のキーに使い、疾患分類と主検査は別に照合する。 -/
+def bundleInventory : List BundleEntry :=
+  [⟨"primary/D004-2/item/1/note/1", [D004Tumor.simpleNoteRule.source],
+     ⟨4, 2, .draw⟩, .tumorSimple⟩,
+   ⟨"primary/D004-2/item/1/note/2", [D004Tumor.complexNoteRule.source],
+     ⟨4, 2, .draw⟩, .tumorComplex⟩,
+   ⟨"primary/D006/note", [D006.drawBundleRule.source],
+     ⟨6, 0, .draw⟩, .key⟩,
+   ⟨"primary/D006-4/note/2", [D006Genetic.bundleRule.source],
+     ⟨6, 4, .draw⟩, .geneticCollection⟩,
+   ⟨"primary/D006-27/note/1", [D006PlasmaPanel.ordinaryBundleRule.source],
+     ⟨6, 270, .draw⟩, .key⟩,
+   ⟨"primary/D006-27/note/2", [D006PlasmaPanel.higherBundleRule.source],
+     ⟨6, 271, .draw⟩, .key⟩,
+   ⟨"primary/D007/note", [BloodChemistry.pointsRule.source],
+     ⟨7, 0, .draw⟩, .key⟩,
+   ⟨"primary/D008/note", [D008.noteRule.source],
+     ⟨8, 0, .draw⟩, .key⟩,
+   ⟨"primary/D009/note/2", [D009.note2.source],
+     ⟨9, 0, .draw⟩, .key⟩,
+   ⟨"notice/D011/paragraph/1", [D011.rhSpecimenRule.source],
+     ⟨11, 3, .specimen⟩, .key⟩,
+   ⟨"primary/D012/item/11/note", [D012.viralCap.source],
+     ⟨12, 11, .specimen⟩, .key⟩,
+   ⟨"primary/D012/item/46/note", [D012.classGroupCap.source],
+     ⟨12, 46, .specimen⟩, .key⟩,
+   ⟨"primary/D013/note", [D013.bundleNote.source],
+     ⟨13, 0, .draw⟩, .key⟩,
+   ⟨"primary/D014/note/1", [D014.bundled.source],
+     ⟨14, 0, .day⟩, .key⟩,
+   ⟨"primary/D015/item/13/note", [D015.igeCap.source],
+     ⟨15, 13, .draw⟩, .key⟩,
+   ⟨"primary/D016/item/2", [(D016.rateRule .tSubset).source, D016.seriesRule.source],
+     ⟨16, 2, .series⟩, .key⟩,
+   ⟨"primary/D016/item/4", [(D016.rateRule .granulocyteFunction).source, D016.seriesRule.source],
+     ⟨16, 4, .series⟩, .key⟩,
+   ⟨"primary/D016/item/5", [(D016.rateRule .granulocyteScreen).source, D016.seriesRule.source],
+     ⟨16, 5, .series⟩, .key⟩,
+   ⟨"notice/D017/paragraph/2", [D017.oneExamination.source],
+     ⟨17, 0, .series⟩, .key⟩,
+   ⟨"primary/D019/item/1..3", [(D019.rate .one).source, (D019.rate .two).source, (D019.rate .threeOrMore).source],
+     ⟨19, 0, .examination⟩, .key⟩,
+   ⟨"notice/D020/paragraph/1", [D020.collectionLimit.source],
+     ⟨20, 0, .collection⟩, .key⟩,
+   ⟨"notice/D021/paragraph/unnumbered", [D021.indication.source],
+     ⟨21, 0, .series⟩, .key⟩]
+
+example : bundleInventory.length = 22 ∧ (bundleInventory.map (·.clause)).Nodup := by decide
+
+example : (bundleInventory.filter (fun e => e.path == .key)).length = 19 ∧
+    (bundleInventory.filter (fun e => e.path == .unconnected)).isEmpty = true := by decide
+
+/-- 適用単位。原実施が持つ採取ID・一連IDを外側のキーに使う場合は、その表現と区別する。 -/
+def BundleEntry.unit (entry : BundleEntry) : BundleUnit :=
+  match entry.path with
+  | .tumorSimple | .tumorComplex | .geneticCollection => .collection
+  | _ => if entry.route == ⟨17, 0, .series⟩ then .examination else entry.route.unit
+
+example : (bundleInventory.filter (fun e => e.unit != e.route.unit)).map (·.clause) =
+    ["primary/D004-2/item/1/note/1", "primary/D004-2/item/1/note/2",
+     "primary/D006-4/note/2", "notice/D017/paragraph/2"] := by decide
+
+/-- 条項の候補となる原実施の型。適格性・識別子・確定済みの個別評価は後で照合する。 -/
+def BundleEntry.accepts (entry : BundleEntry) : Item → Bool
+  | .tumorTissue i =>
+    (entry.path == .tumorSimple && (i == .drugAid || i == .otherSimple)) ||
+      (entry.path == .tumorComplex && i == .complex)
+  | .geneticDisease _ => entry.path == .geneticCollection
+  | .coagulation _ => entry.route == ⟨6, 0, .draw⟩
+  | .chemistry _ => entry.route == ⟨7, 0, .draw⟩
+  | .endocrine _ => entry.route == ⟨8, 0, .draw⟩
+  | .tumorMarker _ => entry.route == ⟨9, 0, .draw⟩
+  | .rhFactor _ => entry.route == ⟨11, 3, .specimen⟩
+  | .viralTiter _ => entry.route == ⟨12, 11, .specimen⟩
+  | .classTiter _ _ => entry.route == ⟨12, 46, .specimen⟩
+  | .hepatitis _ => entry.route == ⟨13, 0, .draw⟩
+  | .autoantibody _ => entry.route == ⟨14, 0, .day⟩
+  | .specificIge _ => entry.route == ⟨15, 13, .draw⟩
+  | .individual test =>
+    match entry.route with
+    | ⟨6, 270, .draw⟩ =>
+      test.major == 6 && (test.suffix == 12 ||
+        (test.suffix == 27 && ![3, 4, 8].contains test.number))
+    | ⟨6, 271, .draw⟩ => test.major == 6 && test.suffix == 27 && [3, 4, 8].contains test.number
+    | ⟨19, 0, .examination⟩ => susceptibilityTest test
+    | ⟨20, 0, .collection⟩ => mycobacterialTest test
+    | ⟨division, subgroup, .series⟩ =>
+      (seriesRule test).any (fun pair => pair.1 == ⟨division, subgroup, .series⟩)
+    | _ => false
+  | _ => false
+
+theorem bundle_inventory_needs_bundle {row : Performance Item} {entry : BundleEntry}
+    (accepted : entry.accepts row.item = true) : Input.needsBundle row = true := by
+  cases h : row.item <;> simp [Input.needsBundle, BundleEntry.accepts, h] at *
+  case tumorTissue i => cases i <;> simp_all
+  case individual test =>
+    split at accepted
+    all_goals try simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at accepted
+    · obtain ⟨major, suffix⟩ := accepted
+      exact Or.inr ⟨major, suffix.elim Or.inl (fun h => Or.inr h.1)⟩
+    · exact Or.inr ⟨accepted.1.1, Or.inr accepted.1.2⟩
+    · exact Or.inl (Or.inl (Or.inr accepted))
+    · exact Or.inl (Or.inr accepted)
+    · cases hs : seriesRule test <;> simp_all [Option.any]
+    · simp at accepted
+
+def listedBundleRoute (route : BundleRoute) : Prop :=
+  route ∈ bundleInventory.map (·.route)
+
+instance (route : BundleRoute) : Decidable (listedBundleRoute route) :=
+  inferInstanceAs (Decidable (route ∈ bundleInventory.map (·.route)))
+
+private theorem bundleKey_listed {route : BundleRoute} {row : Performance α} {key : BundleKey}
+    (assigned : bundleKey route row = some key) (listed : listedBundleRoute route) :
+    listedBundleRoute key.route := by
+  unfold bundleKey at assigned
+  split at assigned <;> simp [bind, Option.bind] at assigned
+  all_goals
+    try (split at assigned <;> simp_all)
+  all_goals cases assigned; exact listed
+
+private theorem seriesRule_listed {test : SpecimenJudgment.Test} {route : BundleRoute}
+    {source : SourceRef} (found : seriesRule test = some (route, source)) :
+    listedBundleRoute route := by
+  unfold seriesRule at found
+  split at found
+  · rename_i h
+    have numbers : test.number = 2 ∨ test.number = 4 ∨ test.number = 5 := by
+      simpa using (Bool.and_eq_true_iff.mp h).2
+    obtain ⟨rfl, _⟩ := Option.some.inj found
+    rcases numbers with h | h | h <;> rw [h] <;> decide
+  · split at found
+    · obtain ⟨rfl, _⟩ := Option.some.inj found
+      decide
+    · split at found
+      · obtain ⟨rfl, _⟩ := Option.some.inj found
+        decide
+      · cases found
+
+private theorem assignment_listed {row : Performance Item} {key : BundleKey}
+    (assigned : Input.assignment row = some key) : listedBundleRoute key.route := by
+  unfold Input.assignment at assigned
+  split at assigned
+  case h_2 =>
+    apply bundleKey_listed assigned
+    decide
+  all_goals try contradiction
+  all_goals try (apply bundleKey_listed assigned; decide)
+  rename_i test _
+  cases h : seriesRule test with
+  | none => simp [h] at assigned
+  | some pair =>
+    obtain ⟨route, source⟩ := pair
+    exact bundleKey_listed (row := row) (route := route) (by simpa [h] using assigned) (seriesRule_listed h)
+
+theorem bundle_assignment_listed (c : Input) {row : Performance Item} {key : BundleKey}
+    (assigned : c.bundleAssignment row = some key) : listedBundleRoute key.route := by
+  unfold Input.bundleAssignment at assigned
+  split at assigned
+  · rename_i test _
+    split at assigned
+    · cases h : c.susceptibilitySpecies row.id with
+      | none => simp [h] at assigned
+      | some species =>
+        simp only [h, bind, Option.bind] at assigned
+        split at assigned
+        · contradiction
+        · cases assigned
+          exact (by decide : listedBundleRoute ⟨19, 0, .examination⟩)
+    · split at assigned
+      · cases h : c.mycobacterialGroup row.id with
+        | none => simp [h] at assigned
+        | some group =>
+          cases hr : c.mycobacterialReading group <;> simp [h, hr] at assigned
+          cases assigned
+          exact (by decide : listedBundleRoute ⟨20, 0, .collection⟩)
+      · split at assigned
+        · exact assignment_listed assigned
+        · cases h : c.individualFacts row.id with
+          | none => simp [h] at assigned
+          | some individual =>
+            simp only [h, bind, Option.bind] at assigned
+            split at assigned
+            · contradiction
+            · cases hi : individual.plasmaPanelItem with
+              | none => simp [hi] at assigned
+              | some item =>
+                simp only [hi, plasmaPanelBundleKey] at assigned
+                split at assigned <;> apply bundleKey_listed assigned <;> decide
+  · exact assignment_listed assigned
+
 def Input.bundleCoverage (c : Input) : Bool :=
   c.rows.all fun row => !Input.needsBundle row || (c.bundleAssignment row).isSome
 
@@ -1759,6 +1963,16 @@ theorem unique_bundle_of_scope (c : Input) (selected : Option (List Nat))
       ∀ other, row ∈ assignedMembers c.bundleAssignment c.rows other → other = key := by
   obtain ⟨key, assigned⟩ := bundle_coverage_of_scope c selected scope member required
   exact ⟨key, assigned, fun _ other => bundle_assignment_disjoint c other assigned⟩
+
+theorem unique_listed_bundle_of_scope (c : Input) (selected : Option (List Nat))
+    (scope : c.Scope selected) {row : Performance Item} (member : row ∈ c.rows)
+    (required : Input.needsBundle row = true) :
+    ∃ key, listedBundleRoute key.route ∧ row ∈ assignedMembers c.bundleAssignment c.rows key ∧
+      ∀ other, row ∈ assignedMembers c.bundleAssignment c.rows other → other = key := by
+  obtain ⟨key, assigned, unique⟩ := unique_bundle_of_scope c selected scope member required
+  have found : c.bundleAssignment row = some key := by
+    simpa [assignedMembers, member] using assigned
+  exact ⟨key, bundle_assignment_listed c found, assigned, unique⟩
 
 theorem scope_realizes_choices (c : Input) (selected : Option (List Nat))
     (scope : c.Scope selected) :
@@ -2897,6 +3111,899 @@ example :
       (c.prepare (some [2])).isNone,
       total c (some [1])) = (true, true, some 405) := by decide
 
+
+/-! 工程3a-4oの合成入力。各日の履歴・区分別適格性・採否を固定する。 -/
+
+private def classTiterDay : Input :=
+  viralTiterDay [{ id := 1, site, item := .classTiter .rubella .igg, specimen := some 1 }]
+
+private def panelContext (higher : Bool) : D006PlasmaPanel.Context :=
+  { performance := {
+      id := if higher then 2 else 1
+      site := site
+      item := if higher then .metEx14 else .colorectalHer2
+      draw := some 1 }
+    cancer := some (if higher then .lung else .colorectal)
+    sample := some (if higher then .plasma else .blood)
+    testedPatient := some site.patient
+    detailedDiagnosis := some true
+    treatmentSelection := some true
+    antineoplasticSelection := some true
+    ngs := some true
+    difficult := fun t => if t == .tissueMetEx14 then some true else none
+    performedTogether := fun t => if t == .tissueMetEx14 then some false else none
+    history := some ⟨⟨⟨site.patient, none, Period.through site.date⟩, []⟩, by simp⟩ }
+
+private theorem panel_eligible (higher : Bool) : D006PlasmaPanel.Eligible (panelContext higher) := by
+  cases higher <;>
+    simp [D006PlasmaPanel.Eligible, D006PlasmaPanel.eligibilityRules, satisfies_cons, satisfies_nil,
+      D006PlasmaPanel.generalRule, D006PlasmaPanel.ros1Paragraph, D006PlasmaPanel.ros1Method,
+      D006PlasmaPanel.ros1Difficulty, D006PlasmaPanel.alkParagraph, D006PlasmaPanel.alkMethod,
+      D006PlasmaPanel.alkDifficulty, D006PlasmaPanel.alkPathology, D006PlasmaPanel.metEx14Paragraph,
+      D006PlasmaPanel.metEx14Method, D006PlasmaPanel.metEx14Difficulty, D006PlasmaPanel.ntrkParagraph,
+      D006PlasmaPanel.ntrkMethod, D006PlasmaPanel.ntrkDifficulty, D006PlasmaPanel.ntrkBrca,
+      D006PlasmaPanel.rasParagraph, D006PlasmaPanel.rasMethod, D006PlasmaPanel.brafParagraph,
+      D006PlasmaPanel.brafMethod, D006PlasmaPanel.brafDifficulty, D006PlasmaPanel.colorectalHer2Paragraph,
+      D006PlasmaPanel.lungHer2Paragraph, D006PlasmaPanel.lungHer2Method, D006PlasmaPanel.lungHer2Difficulty,
+      D006PlasmaPanel.microsatelliteParagraph, D006PlasmaPanel.microsatelliteMethod,
+      D006PlasmaPanel.microsatelliteDifficulty, D006PlasmaPanel.msiBrca,
+      D006PlasmaPanel.otherSolidHer2Paragraph, D006PlasmaPanel.esr1Paragraph, D006PlasmaPanel.rasDifficulty,
+      D006PlasmaPanel.rasPlasma, D006PlasmaPanel.NgsSelection, D006PlasmaPanel.DifficultAndSeparate,
+      D006PlasmaPanel.prior, panelContext, count, Snapshot.select, History.Scope.Covers, Period.Within, site]
+
+private def surveyedIndividuals (checked : List Individual) (confirmations : List String) : Input :=
+  { (confirmInactive base confirmations) with
+    rows := checked.map fun i => { i.performance with item := .individual i.performance.item }
+    individualFacts := fun id => checked.find? (·.performance.id == id)
+    individualStandalone := fun id => if checked.any (·.performance.id == id) then some true else none }
+
+private def panelDay : Input :=
+  surveyedIndividuals ([false, true].map fun higher =>
+    Individual.d006_27 (panelContext higher) (panel_eligible higher))
+    ["notice/D006-27/paragraph/3/e", "notice/D006-27/paragraph/5/e",
+     "notice/D006-27/paragraph/6/e", "notice/D006-27/paragraph/10/u"]
+
+private def granulocyteExample (functionTest : Bool) : Individual := by
+  let c : D016.Context :=
+    { performance := {
+        id := if functionTest then 1 else 2
+        site := site
+        item := if functionTest then .granulocyteFunction else .granulocyteScreen
+        series := some 1 }
+      procedure := some (if functionTest then .chemotaxis else .inkPhagocytosis)
+      otherSelected := some [] }
+  apply Individual.d016 c
+  cases functionTest <;>
+    simp [D016.Eligible, D016.eligibilityRules, satisfies_cons, satisfies_nil, D016.seriesRule,
+      D016.SeriesUnit, D016.surfaceRule, D016.lstBranches, D016.lstMethod, D016.gpiRule,
+      D016.Context.item, D016.Item.number, c]
+
+private def granulocyteDay : Input :=
+  { (surveyedIndividuals [granulocyteExample true, granulocyteExample false] []) with
+    seriesConfirmed := fun key => key.identity == 1 }
+
+private def geneticExam : D006Genetic.Examination :=
+  { performance := ⟨1, site, 1, some 1, some 1, none, none⟩
+    suspected := some true, group := some ⟨.a, .simple⟩, method := some .pcr
+    repeatPeriod := some (Period.through site.date) }
+
+private def secondGeneticExam : D006Genetic.Examination :=
+  { geneticExam with
+    performance := { geneticExam.performance with id := 2, item := 2 }
+    group := some ⟨.i, .complex⟩ }
+
+private def geneticBundle : D006Genetic.Context :=
+  { principal := geneticExam, item := .simple, application := .multiple [secondGeneticExam]
+    privacyGuidance := some true, geneticGuideline := some true
+    priorPerformances := some ⟨⟨site.patient, none, Period.through site.date⟩, []⟩
+    principalConfirmed := some true, bundleFacilityComplies := some true
+    bundleFacilityNotified := some true, bundleGuideline := some true, bundleNecessary := some true }
+
+private theorem genetic_bundle_eligible : D006Genetic.Eligible geneticBundle := by
+  simp [D006Genetic.Eligible, geneticBundle, geneticExam, secondGeneticExam,
+    D006Genetic.DesignatedDiseaseFacility, D006Genetic.Context.exams, D006Genetic.BundleFacilityAndDraw,
+    D006Genetic.Listed, D006Genetic.RepeatCondition, D006Genetic.BranchApplies, D006Genetic.Grade,
+    D006Genetic.BundleIndication, D006Genetic.priorCount, Snapshot.select, History.Scope.Covers,
+    Period.Within, D006Genetic.BranchCondition, Performance.sameDraw, Performance.sameGroup, site]
+  all_goals first | rfl | exact ⟨.pcr, by simp, rfl⟩
+
+section
+deriving instance DecidableEq for History.Period, History.Scope, History.Snapshot
+deriving instance DecidableEq for D006Genetic.DiseaseGroup, D006Genetic.Examination,
+  D006Genetic.Application, D006Genetic.Context
+
+private def geneticBundleDay : Input :=
+  let exams := [geneticExam, secondGeneticExam]
+  { (confirmOutside base "primary/D006-4/note/2" [([1, 2], [1, 2])]) with
+    rows := exams.map fun e => { e.performance with item := .geneticDisease e.performance.item }
+    geneticExamination := fun p =>
+      if h : geneticExam.performance = p then some ⟨geneticExam, h⟩
+      else if h : secondGeneticExam.performance = p then some ⟨secondGeneticExam, h⟩
+      else none
+    geneticContext := fun draw => if draw == 1 then some geneticBundle else none
+    geneticPrincipal := fun draw => if draw == 1 then some 1 else none
+    geneticEligible := fun ctx =>
+      if h : geneticBundle = ctx then some ⟨h ▸ genetic_bundle_eligible⟩ else none }
+
+attribute [-instance] instDecidableEqPeriod instDecidableEqScope instDecidableEqSnapshot
+  instDecidableEqDiseaseGroup instDecidableEqExamination instDecidableEqApplication
+  instDecidableEqContext
+
+end
+
+
+private def tissueExample (complex : Bool) : D004Tumor.Classified :=
+  { branch := some (if complex then .complexSolid else .drugColorectal)
+    test := { performance := {
+                id := if complex then 2 else 1
+                site := site
+                item := if complex then .complex else .drugAid
+                draw := some 1 }
+              cancer := .colorectal
+              assay := some (if complex then .ntrkFusion else .ras)
+              method := some (if complex then .ngs else .realTimePCR)
+              purpose := .tumorDiagnosisAndTreatmentSelection
+              patientIsSubject := some true, tumorCells := some true, approvedReagent := some true
+              priorClaims := some ⟨⟨⟨site.patient, none, Period.through site.date⟩, []⟩, by simp⟩
+              monthlySelection := some {
+                survey := ⟨site.monthScope, []⟩
+                scopeInstitution := some site.institution
+                principal := fun _ _ => none } } }
+
+private theorem tissue_eligible (complex : Bool) : D004Tumor.Eligible (tissueExample complex) := by
+  cases complex <;> refine ⟨?_, ?_, ?_, ?_, ?_⟩
+  case false.refine_1 | true.refine_1 =>
+    simp only [D004Tumor.eligibilityRules, satisfies_cons, satisfies_nil]
+    refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, trivial⟩
+    · intro _
+      exact ⟨rfl, rfl, by decide, ⟨rfl, Or.inl rfl⟩, by
+        intro h
+        exact nomatch h.2.1⟩
+    · intro _
+      exact ⟨_, rfl, [], rfl, .inr rfl, by simp⟩
+    · intro h
+      exact nomatch h.2.1
+    · intro h
+      exact nomatch h.2.1
+    · intro h
+      exact nomatch h.2.1
+    · intro h
+      exact (by decide : D004Tumor.Cancer.colorectal ∉
+        [.ovarianClearCell, .otherOvarian, .prostate]) h.1 |>.elim
+    · intro h
+      cases h
+    · intro h
+      cases h
+    · intro h
+      exact nomatch h.1
+  all_goals
+    first
+    | (intro h; contradiction)
+    | (intro _
+       exact ⟨⟨.drugColorectal, rfl, rfl⟩, .inl rfl, ⟨.realTimePCR, by simp, rfl⟩⟩)
+    | (intro _
+       exact ⟨⟨.complexSolid, rfl, rfl⟩, .inl rfl, .inl ⟨.ngs, by simp, rfl⟩⟩)
+    | (intro b hb
+       have eq := (Option.some.inj hb).symm
+       subst b
+       first
+       | exact ⟨rfl, .ras, by simp, rfl⟩
+       | exact ⟨rfl, .ntrkFusion, by simp, rfl⟩)
+
+private def tissueGroup : D004Tumor.Group :=
+  ⟨(tissueExample false).test.performance, .colorectal, [tissueExample false, tissueExample true]⟩
+
+private theorem tissue_group_valid : tissueGroup.Valid := by
+  refine ⟨by simp [tissueGroup], by decide, by decide, ?_⟩
+  intro c hc
+  simp only [tissueGroup, List.mem_cons, List.not_mem_nil, or_false] at hc
+  rcases hc with rfl | rfl
+  · exact ⟨tissue_eligible false, rfl, rfl, rfl⟩
+  · exact ⟨tissue_eligible true, rfl, rfl, rfl⟩
+
+private def tissueDay : Input :=
+  let rows := tissueGroup.tests.map (·.test.performance)
+  { (confirmInactive base
+      ["notice/D004-2/paragraph/7", "notice/D004-2/paragraph/8", "notice/D004-2/paragraph/9",
+       "notice/D004-2/paragraph/10", "notice/D004-2/paragraph/11",
+       "notice/D006-22/paragraph/3", "notice/D006-24/paragraph/2"]) with
+    rows := rows.map fun p => { p with item := .tumorTissue p.item }
+    tumorTissueGroup := fun ps =>
+      if h : rows = ps then some ⟨tissueGroup, tissue_group_valid, h⟩ else none }
+
+private def syntheticClaims {α : Type} (period : Period) : ClaimHistory α :=
+  ⟨⟨⟨site.patient, none, period⟩, []⟩, by simp⟩
+
+private def syntheticMonth : History.Scope :=
+  ⟨site.patient, none, .month site.date.month⟩
+
+-- 日付・履歴の閉じた等式は決定手続で評価し、定義等式は反射律で閉じる。
+local macro "synthetic_eq " ctx:ident : tactic =>
+  `(tactic| first | (unfold $ctx:ident; decide) | rfl)
+
+open D006Leukemia.D006_2 in
+private def leukemiaRearrangementExample : Individual := by
+  let c : D006Leukemia.D006_2.Context :=
+    { site := site, method := some .lcr, facilityComplies := some true
+      managementII_III_IVNotified := some true
+      priorClaims := some { coverage := ⟨1, none, Period.month site.date.month⟩
+                            entries := [], distinctIds := List.nodup_nil }
+      monthlySelection := some {
+        scopeInstitution := some site.institution
+        survey := ⟨site.monthScope, []⟩
+        principal := fun _ _ => none } }
+  exact Individual.d006_2 c { id := 2, site, item := () } .hematological (by
+    exact ⟨⟨(by synthetic_eq c), (by synthetic_eq c)⟩, ⟨⟨.lcr, by simp, (by synthetic_eq c)⟩,
+      (by synthetic_eq c)⟩,
+      ⟨_, (by synthetic_eq c), [], (by synthetic_eq c), .inr (by synthetic_eq c), by simp⟩⟩) (by synthetic_eq c)
+
+open D006Chromosome in
+private def chorionicChromosomeExample : Individual := by
+  let c : D006Chromosome.Context :=
+    { site, item := .chorionic
+      fishUsed := some false, miscarriageChorionicTest := some true, bandingUsed := some true
+      facilityComplies := some true, facilityNotified := some true
+      priorSpontaneousMiscarriage := some true, miscarriageSurgery := some true
+      giemsaBanding := some true }
+  exact Individual.d006_5 c { id := 5, site, item := .chorionic } (by
+    simp [D006Chromosome.Eligible, c, FishFrequency,
+      ChorionicProcedure]) (by synthetic_eq c) (by synthetic_eq c)
+
+open D006GeneTests.Immune in
+private def immuneRearrangementExample : Individual := by
+  let c : D006GeneTests.Immune.Context :=
+    { site, method := some .pcr, disease := some .malignantLymphoma, purpose := some .diagnosis
+      sixMonthWindow := some ⟨(⟨⟨⟨2026, 4⟩, ⟨0, by decide⟩⟩, site.date, by decide⟩ : Period),
+        syntheticClaims ⟨⟨⟨2026, 4⟩, ⟨0, by decide⟩⟩, site.date, by decide⟩⟩
+      monthlySelection := some ⟨⟨⟨site.patient, none, Period.month site.date.month⟩, []⟩, none,
+        fun _ _ => none⟩ }
+  exact Individual.d006_6 c { id := 6, site, item := () } (by
+    refine ⟨⟨⟨.pcr, by simp, (by synthetic_eq c)⟩, ⟨.malignantLymphoma, by simp, (by synthetic_eq c)⟩,
+      (by synthetic_eq c), (by synthetic_eq c)⟩, ?_⟩
+    exact ⟨_, (by synthetic_eq c), [], (by synthetic_eq c), Or.inl (by synthetic_eq c),
+      by simp⟩) (by synthetic_eq c)
+
+open D006GeneTests.Ugt in
+private def ugtPolymorphismExample : Individual := by
+  let c : D006GeneTests.Ugt.Context :=
+    { site, irinotecanCandidate := some true, purpose := some .doseDetermination,
+      method := some .invader, beforeTreatmentDecision := some true,
+      decisionWindow := some ⟨Period.through site.date, syntheticClaims (Period.through site.date)⟩ }
+  exact Individual.d006_7 c { id := 7, site, item := () } (by
+    exact ⟨(by synthetic_eq c), (by synthetic_eq c), Or.inl (by synthetic_eq c), (by synthetic_eq c),
+      (by synthetic_eq c)⟩) (by synthetic_eq c)
+
+open D006GeneTests.Krt19 in
+private def krt19Example : Individual := by
+  let c : D006GeneTests.Krt19.Context :=
+    { performance := ⟨8, site, .krt19, none, none, some 1, none⟩
+      disease := some .breastCancer, nodalMetastasisEvident := some false
+      excisedRegionalNode := some true, purpose := some .nodalDiagnosisAndTreatmentPlanning
+      method := some .osna, seriesPeriod := some (Period.day site.date)
+      priorPerformances := some ⟨⟨site.patient, some site.institution, Period.day site.date⟩, []⟩
+      priorClaims := some ⟨⟨⟨site.patient, some site.institution, Period.day site.date⟩, []⟩, by simp⟩ }
+  exact Individual.d006_8 c (by
+    exact ⟨(by synthetic_eq c), ⟨.breastCancer, by simp, (by synthetic_eq c)⟩, (by synthetic_eq c),
+      (by synthetic_eq c), (by synthetic_eq c), (by synthetic_eq c), (by synthetic_eq c)⟩)
+
+open D006GeneTests.Wt1 in
+private def wt1Example : Individual := by
+  let c : D006GeneTests.Wt1.Context :=
+    { site, method := some .realtimeRtPcr, disease := some .acuteMyeloidLeukemia
+      purpose := some .followup
+      priorClaims := some (syntheticClaims (.month site.date.month)) }
+  exact Individual.d006_9 c { id := 9, site, item := () } (by
+    exact ⟨(by synthetic_eq c), ⟨.acuteMyeloidLeukemia, by simp, (by synthetic_eq c)⟩,
+      Or.inr (by synthetic_eq c), (by synthetic_eq c)⟩) (by synthetic_eq c)
+
+private def ccr4Example : Individual :=
+  Individual.d006_10 ⟨some true, some .noSamePurpose, none⟩ { id := 10, site, item := () }
+    ⟨rfl, Or.inl rfl⟩
+
+open D006GeneTests.Fusion in
+private def fusionGeneExample : Individual := by
+  let c : D006GeneTests.Fusion.Context :=
+    { site, fishUsed := some true, secondaryEosinophiliaExcluded := some true
+      diagnosis := some .hypereosinophilicSyndrome, treatmentPlanning := some true
+      priorClaims := some ⟨⟨⟨site.patient, none, Period.through site.date⟩, []⟩, by simp⟩ }
+  exact Individual.d006_11 c { id := 11, site, item := () } (by
+    exact ⟨(by synthetic_eq c), (by synthetic_eq c), Or.inr (by synthetic_eq c), (by synthetic_eq c),
+      Or.inl (by synthetic_eq c)⟩) rfl
+
+open D006GeneTests.Egfr in
+private def plasmaEgfrExample : Individual := by
+  let c : D006GeneTests.Egfr.Context :=
+    { performance := ⟨12, site, .initialSelection, some 1, none, none, none⟩
+      plasma := some true, method := some .realtimePcr, lungCancer := some true
+      tissueTestingMedicallyDifficult := some true
+      priorClaims := some (syntheticClaims (Period.through site.date))
+      priorPerformances := some ⟨syntheticMonth, []⟩
+      monthlySelection := some ⟨⟨syntheticMonth, []⟩, none, fun _ _ => none⟩ }
+  have prior : priorInMonth c = some 0 := by dsimp only [c]; decide
+  refine Individual.d006_12 c ⟨2100, 2100⟩ ?_ (by simp [scheduled, prior, points])
+  refine ⟨⟨0, prior⟩, ⟨rfl, Or.inl rfl⟩, ⟨rfl, rfl, ?_⟩, ?_⟩
+  · dsimp only [c]
+    decide
+  · exact ⟨_, rfl, ⟨[], by dsimp only [c]; decide, Or.inl rfl, by simp⟩, by simp [c]⟩
+
+open D006GeneTests.ResidualDisease in
+private def residualDiseaseExample : Individual := by
+  let c : D006GeneTests.ResidualDisease.Context :=
+    { performance := ⟨13, site, .identification, none, none, none, none⟩
+      episode := some .initial, episodePeriod := some (Period.day site.date)
+      pcr := some true, acuteLymphoblasticLeukemia := some true, purpose := some .diagnosticSupport
+      diagnosedOrRelapsed := some true, rearrangementIdentified := some true, primerPrepared := some true
+      facilityComplies := some true, facilityNotified := some true
+      priorClaims := some ⟨⟨⟨site.patient, none, Period.day site.date⟩, []⟩, by simp⟩ }
+  exact Individual.d006_13 c (by
+    exact ⟨⟨(by synthetic_eq c), (by synthetic_eq c)⟩, ⟨(by synthetic_eq c), (by synthetic_eq c),
+      Or.inl (by synthetic_eq c)⟩,
+      fun _ => ⟨(by synthetic_eq c), (by synthetic_eq c), (by synthetic_eq c), (by synthetic_eq c)⟩,
+        by simp [Monitoring, c]⟩)
+
+open D006Oncology.Flt3 in
+private def flt3Example : Individual := by
+  let c : D006Oncology.Flt3.Context :=
+    { site, aml := some true, acutePromyelocyticLeukemia := some false, specimen := some .boneMarrow
+      pcr := some true, capillaryElectrophoresis := some true, antineoplasticSelection := some true
+      itdEvaluated := some true, tkdEvaluated := some true
+      priorClaims := some (syntheticClaims (Period.through site.date)), monthlySelection := some ⟨⟨syntheticMonth, []⟩, none, fun _ _ => none⟩ }
+  exact Individual.d006_14 c { id := 14, site, item := () } (by
+    refine ⟨⟨(by synthetic_eq c), (by synthetic_eq c), Or.inl (by synthetic_eq c), (by synthetic_eq c),
+      (by synthetic_eq c), (by synthetic_eq c), (by synthetic_eq c), (by synthetic_eq c),
+      Or.inl (by synthetic_eq c)⟩, ?_⟩
+    exact ⟨_, (by synthetic_eq c), [], (by synthetic_eq c), Or.inl (by synthetic_eq c),
+      by simp⟩) (by synthetic_eq c)
+
+open D006Oncology.Bladder in
+private def bladderGeneExample : Individual := by
+  let c : D006Oncology.Bladder.Context :=
+    { performance := ⟨15, site, .bladderGeneTest, none, none, none, some 1⟩
+      bladderCancer := some true, cis := some true, fishUsed := some true
+      recurrenceDiagnosisSupport := some true
+      surgery := some ⟨⟨site.patient, 1, ⟨⟨2025, 9⟩, ⟨21, by decide⟩⟩⟩,
+        ⟨⟨2027, 9⟩, ⟨21, by decide⟩⟩, true⟩
+      cystoscopy := some ⟨2, site, .cystoscopy, none, none, none, some 1⟩
+      noRecurrenceFindings := some true, simultaneousCytology := some []
+      priorClaims := some (syntheticClaims (Period.through site.date)) }
+  exact Individual.d006_15 c (by
+    refine ⟨⟨(by synthetic_eq c), (by synthetic_eq c), (by synthetic_eq c), (by synthetic_eq c),
+      (by synthetic_eq c), ?_, ?_, [], (by synthetic_eq c), by decide⟩, ?_⟩
+    · exact ⟨_, (by synthetic_eq c), (by synthetic_eq c), (by synthetic_eq c), by decide, by decide⟩
+    · exact ⟨_, (by synthetic_eq c), (by synthetic_eq c), (by synthetic_eq c), (by synthetic_eq c)⟩
+    · exact ⟨[], (by synthetic_eq c), by simp⟩)
+
+open D006Oncology.Jak2 in
+private def jak2Example : Individual := by
+  let c : D006Oncology.Jak2.Context :=
+    { site, specimen := some .peripheralBlood, alleleSpecificQuantitativePcr := some true
+      disease := some .primaryMyelofibrosis, diagnosticSupport := some true
+      v617fFractionMeasured := some true, priorClaims := some (syntheticClaims (Period.through site.date))
+      monthlySelection := some ⟨⟨syntheticMonth, []⟩, none, fun _ _ => none⟩ }
+  exact Individual.d006_16 c { id := 16, site, item := () } (by
+    refine ⟨⟨Or.inr (by synthetic_eq c), (by synthetic_eq c), ⟨.primaryMyelofibrosis, by simp,
+      (by synthetic_eq c)⟩, (by synthetic_eq c), (by synthetic_eq c), (by synthetic_eq c)⟩, ?_⟩
+    exact ⟨_, (by synthetic_eq c), [], (by synthetic_eq c), Or.inl (by synthetic_eq c),
+      by simp⟩) (by synthetic_eq c)
+
+open D006Oncology.Pharmacogenetics in
+private def apoeExample : Individual := by
+  let c : D006Oncology.Pharmacogenetics.Context :=
+    { site, item := .apoe, realtimePcr := some true
+      drugIndicationIncludesEarlyAlzheimerProgression := some true, guidelinePatient := some true
+      guidelineFacility := some true, decisionOnAlzheimerTreatment := some true
+      priorClaims := some (syntheticClaims (Period.through site.date)) }
+  exact Individual.d006_17 c { id := 17, site, item := .apoe }
+    ⟨rfl, rfl, rfl, rfl, rfl, by dsimp only [c]; decide⟩ rfl rfl
+
+open D006Oncology.Brca in
+private def tumorBrcaExample : Individual := by
+  let c : D006Oncology.Brca.Context :=
+    { item := .tumorCells, specimen := some .tumorCells, method := some .nextGenerationSequencing
+      disease := some .newlyDiagnosedAdvancedOvarian, purpose := some .antineoplasticSelection
+      brca1Evaluated := some true, brca2Evaluated := some true
+      facilityComplies := some true, facilityNotified := some true }
+  exact Individual.d006_18 c { id := 18, site, item := .tumorCells } (by
+    exact ⟨⟨(by synthetic_eq c), (by synthetic_eq c)⟩,
+      fun _ => ⟨(by synthetic_eq c), (by synthetic_eq c), ⟨.newlyDiagnosedAdvancedOvarian,
+        by simp [tumorDiseases], (by synthetic_eq c)⟩,
+        (by synthetic_eq c), (by synthetic_eq c), (by synthetic_eq c)⟩,
+      by simp [Blood, c], by simp [Handbook, c]⟩) (by synthetic_eq c)
+
+open D006Targeted.Corneal in
+private def cornealDystrophyExample : Individual := by
+  let c : D006Targeted.Corneal.Context :=
+    { site, priorClaims := some (syntheticClaims (Period.through site.date)), facilityComplies := some true, facilityNotified := some true
+      anteriorSegmentLesion := some true, clinicalDiagnosisOrSuspicion := some true
+      treatmentPlanDecision := some true, privacyGuidanceFollowed := some true
+      geneticTestingGuidelinesFollowed := some true }
+  exact Individual.d006_20 c { id := 20, site, item := () } (by
+    exact ⟨⟨(by synthetic_eq c), (by synthetic_eq c), (by synthetic_eq c)⟩, ⟨(by synthetic_eq c),
+      (by synthetic_eq c), (by synthetic_eq c)⟩, (by synthetic_eq c),
+      (by synthetic_eq c)⟩) (by synthetic_eq c)
+
+open D006Targeted.Viscoelastic in
+private def viscoelasticExample : Individual := by
+  let c : D006Targeted.Viscoelastic.Context :=
+    { performance := { id := 21, site, item := (), series := some 2 }
+      surgeryPhase := some ⟨1, .preoperative⟩, priorClaims := some (syntheticClaims (Period.through site.date))
+      cardiovascularSurgery := some true, cardiopulmonaryBypass := some true
+      purpose := some .assessNeedForBloodProducts, anesthesiaGuidanceFollowed := some true
+      appropriateTransfusionManagement := some true }
+  exact Individual.d006_21 c (by
+    exact ⟨⟨2, (by synthetic_eq c)⟩, ⟨(by synthetic_eq c), (by synthetic_eq c), .assessNeedForBloodProducts,
+      (by synthetic_eq c)⟩,
+      ⟨⟨1, .preoperative⟩, (by synthetic_eq c), (by synthetic_eq c)⟩, (by synthetic_eq c), (by synthetic_eq c)⟩)
+
+open D006Targeted.PlasmaRas in
+private def plasmaRasExample : Individual := by
+  let c : D006Targeted.PlasmaRas.Context :=
+    { site, priorClaims := some (syntheticClaims (Period.through site.date)), colorectalCancer := some true, plasma := some true
+      antineoplasticSelection := some true, highSensitivityDigitalPcr := some true
+      flowCytometry := some true, tissueTestingMedicallyDifficult := some true
+      tissueSurvey := some ⟨⟨site.patient, none, Period.month site.date.month⟩, []⟩ }
+  exact Individual.d006_22 c { id := 22, site, item := () } (by
+    exact ⟨⟨(by synthetic_eq c), (by synthetic_eq c), (by synthetic_eq c), (by synthetic_eq c),
+      (by synthetic_eq c), (by synthetic_eq c), 0, (by synthetic_eq c), Or.inl (by synthetic_eq c)⟩,
+      ⟨_, (by synthetic_eq c), [], (by synthetic_eq c), by simp⟩⟩) (by synthetic_eq c)
+
+open D006Targeted.HomologousRecombination in
+private def homologousRecombinationExample : Individual := by
+  let c : D006Targeted.HomologousRecombination.Context :=
+    { site, priorClaims := some (syntheticClaims (Period.through site.date)), facilityComplies := some true, ovarianCancer := some true
+      tumorTissue := some true, antineoplasticSelection := some true, nextGenerationSequencing := some true
+      homologousRecombinationDeficiencyEvaluated := some true }
+  exact Individual.d006_23 c { id := 23, site, item := () } (by
+    exact ⟨(by synthetic_eq c), (by synthetic_eq c), (by synthetic_eq c), (by synthetic_eq c),
+      (by synthetic_eq c), (by synthetic_eq c), (by synthetic_eq c)⟩) (by synthetic_eq c)
+
+open D006Targeted.Cyp2c9 in
+private def cyp2c9Example : Individual := by
+  let c : D006Targeted.Cyp2c9.Context :=
+    { site, priorClaims := some (syntheticClaims (Period.through site.date)), specimen := some .oralMucosa, purpose := some .siponimodDose
+      secondaryProgressiveMultipleSclerosis := some true, realtimePcr := some true
+      extractedGenomicDna := some true, cyp2c9Polymorphism := some true }
+  exact Individual.d006_25 c { id := 25, site, item := () } (by
+    exact ⟨(by synthetic_eq c), (by synthetic_eq c), (by synthetic_eq c), (by synthetic_eq c), ⟨.oralMucosa,
+      (by synthetic_eq c)⟩, ⟨.siponimodDose, (by synthetic_eq c)⟩, (by synthetic_eq c)⟩) (by synthetic_eq c)
+
+open D006Targeted.StructuralVariation in
+private def structuralVariationExample : Individual := by
+  let c : D006Targeted.StructuralVariation.Context :=
+    { site, priorClaims := some (syntheticClaims (Period.through site.date)), facilityComplies := some true
+      approvedDiagnosticReagent := some true, arrayCgh := some true, chromosomalGenomicDna := some true
+      measuredCopyNumberChange := some true, measuredLossOfHeterozygosity := some true
+      suspectedDisease := some .wagr, societyGuidelinesFollowed := some true }
+  exact Individual.d006_26 c { id := 26, site, item := () } (by
+    exact ⟨(by synthetic_eq c), ⟨(by synthetic_eq c), (by synthetic_eq c), (by synthetic_eq c),
+      (by synthetic_eq c), (by synthetic_eq c), (by synthetic_eq c)⟩, ⟨.wagr, (by synthetic_eq c)⟩,
+      (by synthetic_eq c)⟩) (by synthetic_eq c)
+
+open D004Methylation in
+private def methylationExample : Individual :=
+  let c : D004Methylation.Context :=
+    { site, rasWildType := some true, unresectableForCure := some true
+      advancedOrRecurrentColorectalCancer := some true
+      approvedTreatmentSelectionReagent := some true, realTimePCR := some true
+      methylationDetectedInTumorExtract := some true
+      priorClaims := some (syntheticClaims (Period.through site.date)) }
+  Individual.d004_3 c { id := 40, site, item := () } (by synthetic_eq c) .biochemicalII 2500
+    ((satisfies_iff _ _).mpr ⟨(by synthetic_eq c), ⟨(by synthetic_eq c), (by synthetic_eq c),
+      (by synthetic_eq c), (by synthetic_eq c), (by synthetic_eq c), (by synthetic_eq c),
+      (by synthetic_eq c)⟩⟩)
+
+open D006Profiling in
+private def solidProfilingExample : Individual := by
+  let c : D006Profiling.Context :=
+    { site, item := .solid, path := some .submission, specimen := some .solidCells
+      facilityComplies := some true, facilityNotified := some true
+      approvedOrCertifiedNgs := some true, coveredGenes := some 100, comprehensiveProfiling := some true
+      atSubmission := some true, prior := some (syntheticClaims (Period.through site.date))
+      noStandardTreatment := some true, likelyChemotherapyPerGuidelines := some true
+      b011_5FromEarlierResult := some false, writtenConsentExplanation := some true
+      privacyLawCompliance := some true, consentProcedureFollowed := some true
+      ccAtSubmissionConsent := some false }
+  have eligible : D006Profiling.Eligible c := by
+    exact ⟨⟨(by synthetic_eq c), (by synthetic_eq c)⟩, ⟨(by synthetic_eq c), (by synthetic_eq c)⟩,
+      Or.inr (Or.inl (by synthetic_eq c)), (by synthetic_eq c),
+      Or.inl ⟨(by synthetic_eq c), (by synthetic_eq c), Or.inl ⟨(by synthetic_eq c),
+        ⟨(by synthetic_eq c), ⟨(by synthetic_eq c), ⟨100, (by synthetic_eq c), by decide⟩,
+          (by synthetic_eq c)⟩, Or.inl ⟨(by synthetic_eq c), (by synthetic_eq c)⟩⟩,
+        ⟨Or.inl (by synthetic_eq c), (by synthetic_eq c)⟩⟩⟩⟩
+  refine Individual.d006_19 c { id := 19, site, item := .solid } 44000 eligible
+    (by synthetic_eq c) (by synthetic_eq c) ?_
+  simp [rules, satisfies_cons, satisfies_nil, solidRate, hematologicRate, facilityRule,
+    deductionRate, solidPathRule, solidRule, solidPatientRule, ccatProcedureRule, ccatDispositionRule,
+    consentRule, solidDeductionRule, listedDeductionRule, hematologicPathRule, hematologicRule,
+    hematologicConsentRule, c]
+  exact ⟨eligible.1, eligible.2.2.2.2.elim
+    (fun h => by rcases h.2.2 with h | h; exact h.2.1; cases h.1)
+    (fun ⟨_, h, _⟩ => by cases h),
+    eligible.2.2.2.2.elim
+    (fun h => by rcases h.2.2 with h | h; exact h.2.2; cases h.1)
+    (fun ⟨_, h, _⟩ => by cases h),
+    eligible.2.1, eligible.2.2.1⟩
+
+open D006Targeted.LungPanel in
+private def lungPanelExample : Individual := by
+  let component (n : Nat) (a : Assay) : Performance Assay :=
+    { id := n, site, item := a, simultaneous := some 1 }
+  let c : D006Targeted.LungPanel.Context :=
+    { performance := { id := 24, site, item := (), simultaneous := some 1 }
+      lungCancer := some true, tumorTissue := some true, realtimePcr := some true
+      priorClaims := some (syntheticClaims (Period.through site.date)), performedTogether := some []
+      components := some [component 101 .egfr, component 102 .ros1, component 103 .alk,
+        component 104 .braf, component 105 .metEx14, component 106 .kras, component 107 .ret] }
+  apply Individual.d006_24 c
+  refine ⟨⟨(by synthetic_eq c), (by synthetic_eq c), (by synthetic_eq c), (by synthetic_eq c), _,
+    (by synthetic_eq c), ?_⟩, [], (by synthetic_eq c), by simp⟩
+  intro a _
+  cases a
+  · exact ⟨component 101 .egfr, by simp, (by synthetic_eq c), (by synthetic_eq c)⟩
+  · exact ⟨component 102 .ros1, by simp, (by synthetic_eq c), (by synthetic_eq c)⟩
+  · exact ⟨component 103 .alk, by simp, (by synthetic_eq c), (by synthetic_eq c)⟩
+  · exact ⟨component 104 .braf, by simp, (by synthetic_eq c), (by synthetic_eq c)⟩
+  · exact ⟨component 105 .metEx14, by simp, (by synthetic_eq c), (by synthetic_eq c)⟩
+  · exact ⟨component 106 .kras, by simp, (by synthetic_eq c), (by synthetic_eq c)⟩
+  · exact ⟨component 107 .ret, by simp, (by synthetic_eq c), (by synthetic_eq c)⟩
+
+private def lateGeneContext (id : Nat) : D006Late.Context :=
+  { performance := { id, site, item := .idh1 }
+    claims := some (syntheticClaims (Period.through site.date))
+    aml := some true, sample := some .marrow, method := some .realTimePcr
+    assessesIdh1Variant := some true, assistsIvosidenibEligibility := some true }
+
+open D006Late in
+private def yDeletionExample : Individual := by
+  let c : D006Late.Context :=
+    { lateGeneContext 28 with
+      performance := { (lateGeneContext 28).performance with item := .yDeletion }
+      infertile := some true, assistedReproduction := some true, method := some .pcrRsso
+      assessesTesticularSpermExtraction := some true, facilityComplies := some true
+      relatedFacilityFilingConfirmed := some true }
+  apply Individual.d006_28_to_31 c
+  simp [Eligible, eligibilityRules, satisfies_cons, satisfies_nil, facilityRule, fertilityRule,
+    breastRule, retinalRule, retinalDeviceRule, retinalApprovalRule, retinalCoverageRule,
+    retinalGuidanceRule, idh1Rule, c, lateGeneContext, syntheticClaims, prior, count, Snapshot.select,
+    History.Scope.Covers, Period.Within]
+
+open D006Late in
+private def breastRecurrenceExample : Individual := by
+  let c : D006Late.Context :=
+    { lateGeneContext 29 with
+      performance := { (lateGeneContext 29).performance with item := .breastRecurrence }
+      earlyInvasiveBreastCancer := some true, hormoneReceptorPositive := some true
+      her2Negative := some true, nodes := some (.positive 3), sample := some .tumorTissue
+      rnaGenesQuantified := some 21, assessesDistantRecurrence := some true
+      determinesNeedForChemotherapy := some true }
+  apply Individual.d006_28_to_31 c
+  simp [Eligible, eligibilityRules, satisfies_cons, satisfies_nil, facilityRule, fertilityRule,
+    breastRule, retinalRule, retinalDeviceRule, retinalApprovalRule, retinalCoverageRule,
+    retinalGuidanceRule, idh1Rule, c, lateGeneContext, syntheticClaims, BreastRepeat, prior, count,
+    Snapshot.select, History.Scope.Covers, Period.Within]
+
+open D006Late in
+private def retinalDystrophyExample : Individual := by
+  let c : D006Late.Context :=
+    { lateGeneContext 30 with
+      performance := { (lateGeneContext 30).performance with item := .retinalDystrophy }
+      suspectedRpe65Dystrophy := some true, sufficientViableRetinalCells := some true
+      sample := some .blood, method := some .ngs, assistsVoretigeneEligibility := some true
+      deviceApprovedOrCertified := some true, deviceEvaluatesListedGenes := some true
+      followsIrdPanelGuideline := some true }
+  apply Individual.d006_28_to_31 c
+  simp [Eligible, eligibilityRules, satisfies_cons, satisfies_nil, facilityRule, fertilityRule,
+    breastRule, retinalRule, retinalDeviceRule, retinalApprovalRule, retinalCoverageRule,
+    retinalGuidanceRule, idh1Rule, c, lateGeneContext, syntheticClaims, prior, count, Snapshot.select,
+    History.Scope.Covers, Period.Within]
+
+open D006Late in
+private def idh1Example : Individual := by
+  apply Individual.d006_28_to_31 (lateGeneContext 31)
+  simp [Eligible, eligibilityRules, satisfies_cons, satisfies_nil, facilityRule, fertilityRule,
+    breastRule, retinalRule, retinalDeviceRule, retinalApprovalRule, retinalCoverageRule,
+    retinalGuidanceRule, idh1Rule, lateGeneContext, syntheticClaims, prior, count, Snapshot.select,
+    History.Scope.Covers, Period.Within]
+
+open D010 in
+private def aminoAcidExample : Individual := by
+  let c : D010.Context :=
+    { performance := { id := 10, site, item := .aminoAcidPerKind }
+      loadMeasurements := [], aminoAcidKinds := some [1, 2, 3, 4] }
+  apply Individual.d010 c 1116
+  · simp only [Eligible, eligibilityRules, satisfies_cons, satisfies_nil]
+    refine ⟨fun _ => ⟨[1, 2, 3, 4], (by synthetic_eq c), by decide, by decide, by decide⟩,
+      ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, trivial⟩
+    all_goals first | (intro m hm; simp [c] at hm) | (intro h; simp [c, Item.number] at h)
+  · exact (legacy_iff ..).mpr ⟨(by synthetic_eq c), by intro xs _ h; cases h; decide⟩
+
+private def leukemiaFollowupDay : Input :=
+  surveyedIndividuals [leukemiaRearrangementExample, wt1Example, fusionGeneExample, residualDiseaseExample, idh1Example]
+    ["notice/D004-2/paragraph/7"]
+
+private def immuneTestingDay : Input :=
+  surveyedIndividuals [immuneRearrangementExample, ugtPolymorphismExample, ccr4Example, apoeExample]
+    ["notice/D004-2/paragraph/7", "notice/D006-10/paragraph/unnumbered"]
+
+private def flt3Day : Input :=
+  surveyedIndividuals [flt3Example] ["notice/D004-2/paragraph/7"]
+
+private def jak2Day : Input :=
+  surveyedIndividuals [jak2Example] ["notice/D004-2/paragraph/7"]
+
+private def chorionicDay : Input := surveyedIndividuals [chorionicChromosomeExample] []
+
+private def fertilityDay : Input := surveyedIndividuals [yDeletionExample] []
+
+private def individualLabDay : Input :=
+  surveyedIndividuals [methylationExample, aminoAcidExample, krt19Example, cornealDystrophyExample,
+    cyp2c9Example, structuralVariationExample] ["notice/D007/paragraph/17/e"]
+
+private def egfrDay : Input :=
+  surveyedIndividuals [plasmaEgfrExample] ["notice/D004-2/paragraph/8", "notice/D006-24/paragraph/2"]
+
+private def bladderDay : Input :=
+  surveyedIndividuals [bladderGeneExample] ["notice/D006-15/paragraph/3"]
+
+private def cancerGeneticsDay : Input :=
+  surveyedIndividuals [tumorBrcaExample, homologousRecombinationExample, breastRecurrenceExample]
+    ["notice/D004-2/paragraph/11", "notice/D006-27/paragraph/5/e", "notice/D006-27/paragraph/10/u"]
+
+private def profilingDay : Input := surveyedIndividuals [solidProfilingExample] []
+
+private def perioperativeDay : Input := surveyedIndividuals [viscoelasticExample] []
+
+private def plasmaRasDay : Input :=
+  surveyedIndividuals [plasmaRasExample] ["notice/D006-22/paragraph/3", "notice/D006-27/paragraph/6/e"]
+
+private def lungPanelDay : Input :=
+  surveyedIndividuals [lungPanelExample]
+    ["notice/D004-2/paragraph/8", "notice/D004-2/paragraph/9", "notice/D006-24/paragraph/2"]
+
+private def retinalDay : Input := surveyedIndividuals [retinalDystrophyExample] []
+
+private def breakdownSummary (day : Input) (selected : Option (List Nat)) :
+    Option (List Nat × Nat × List Nat × Nat) :=
+  (day.withoutAdditions selected).map fun r =>
+    (r.execution, r.judgment, r.collection, r.total.specimenWithCollection)
+
+example : breakdownSummary classTiterDay none = some ([200], 144, [], 344) := by decide
+
+example : breakdownSummary panelDay none = some ([7500], 100, [], 7600) := by decide
+
+example : breakdownSummary granulocyteDay none = some ([200, 220], 144, [], 564) := by decide
+
+example : breakdownSummary geneticBundleDay none = some ([5820], 100, [], 5920) := by decide
+
+example : breakdownSummary tissueDay none = some ([7500], 100, [], 7600) := by decide
+
+example : breakdownSummary leukemiaFollowupDay none =
+    some ([2100, 2520, 3105, 3294, 2500], 100, [], 13619) := by decide
+
+example : breakdownSummary immuneTestingDay none = some ([2362, 2004, 10000, 2274], 225, [], 16865) := by decide
+
+example : breakdownSummary flt3Day none = some ([4200], 100, [], 4300) := by decide
+
+example : breakdownSummary jak2Day none = some ([2504], 100, [], 2604) := by decide
+
+example : breakdownSummary chorionicDay none = some ([4851], 100, [], 4951) := by decide
+
+example : breakdownSummary fertilityDay none = some ([3770], 100, [], 3870) := by decide
+
+example : breakdownSummary individualLabDay none =
+    some ([2500, 1116, 2400, 1200, 1976, 8000], 244, [], 17436) := by decide
+
+example : breakdownSummary egfrDay none = some ([2100], 100, [], 2200) := by decide
+
+example : breakdownSummary bladderDay none = some ([1597], 100, [], 1697) := by decide
+
+example : breakdownSummary cancerGeneticsDay none = some ([20200, 32200, 43500], 100, [], 96000) := by decide
+
+example : breakdownSummary profilingDay none = some ([44000], 100, [], 44100) := by decide
+
+example : breakdownSummary perioperativeDay none = some ([600], 125, [], 725) := by decide
+
+example : breakdownSummary plasmaRasDay none = some ([7500], 100, [], 7600) := by decide
+
+example : breakdownSummary lungPanelDay none = some ([12500], 100, [], 12600) := by decide
+
+example : breakdownSummary retinalDay none = some ([23500], 100, [], 23600) := by decide
+
+example : breakdownSummary microscopyAndPuncture none = some ([7, 36, 25, 20], 34, [], 122) := by decide
+
+example : breakdownSummary markerDay none = some ([410, 230], 144, [], 784) := by decide
+
+example : breakdownSummary (rawDifferential 1) (some [1]) =
+    some ([93, 17, 26], 269, [], 405) := by decide
+
+example : breakdownSummary flowDay (some [5]) =
+    some ([7, 24, 25, 20], 34, [], 110) := by decide
+
+example : breakdownSummary sensitivityDay none =
+    some ([7, 25, 2500], 178, [], 2710) := by decide
+
+example : breakdownSummary (registeredGroupsDay 99) (some [20, 33, 70, 90, 91, 93]) =
+    some ([93, 34, 26, 7, 25, 600, 290, 105, 228, 180, 59, 2520, 377, 256],
+      841, [40, 312], 5993) := by decide
+
+example : breakdownSummary immunologyDay none =
+    some ([163, 79, 144, 110], 144, [], 640) := by decide
+
+example : breakdownSummary organismDay none =
+    some ([240, 315, 376, 165, 415, 70, 185, 100], 294, [], 2160) := by decide
+
+private structure SyntheticDay where
+  input : Input
+  selected : Option (List Nat) := none
+  scope : input.Scope selected
+
+local macro "synthetic_scope" : tactic =>
+  `(tactic|
+    (refine ⟨?_, _, _, _, rfl, rfl, ?_⟩
+     · intro row member
+       exact (List.all_eq_true (p := fun p : Performance Item => p.item.supported)).mp
+         (by decide) row member
+     · refine ⟨rfl, ⟨rfl, rfl, ?_, ?_, ?_, ?_⟩, ?_, ?_⟩
+       · unfold SpecimenJudgment.DailyJudgment.Known
+         decide
+       all_goals intros; contradiction))
+
+private theorem rawDifferential_scope : (rawDifferential 1).Scope (some [1]) := by synthetic_scope
+
+private theorem classTiterDay_scope : classTiterDay.Scope none := by
+  synthetic_scope
+
+private theorem panelDay_scope : panelDay.Scope none := by
+  synthetic_scope
+
+private theorem granulocyteDay_scope : granulocyteDay.Scope none := by
+  synthetic_scope
+
+private theorem geneticBundleDay_scope : geneticBundleDay.Scope none := by
+  synthetic_scope
+
+private theorem tissueDay_scope : tissueDay.Scope none := by
+  synthetic_scope
+
+private theorem leukemiaFollowupDay_scope : leukemiaFollowupDay.Scope none := by
+  synthetic_scope
+
+private theorem immuneTestingDay_scope : immuneTestingDay.Scope none := by
+  synthetic_scope
+
+private theorem flt3Day_scope : flt3Day.Scope none := by
+  synthetic_scope
+
+private theorem jak2Day_scope : jak2Day.Scope none := by
+  synthetic_scope
+
+private theorem chorionicDay_scope : chorionicDay.Scope none := by
+  synthetic_scope
+
+private theorem fertilityDay_scope : fertilityDay.Scope none := by
+  synthetic_scope
+
+private theorem individualLabDay_scope : individualLabDay.Scope none := by
+  synthetic_scope
+
+private theorem egfrDay_scope : egfrDay.Scope none := by
+  synthetic_scope
+
+private theorem bladderDay_scope : bladderDay.Scope none := by
+  synthetic_scope
+
+private theorem cancerGeneticsDay_scope : cancerGeneticsDay.Scope none := by
+  synthetic_scope
+
+private theorem profilingDay_scope : profilingDay.Scope none := by
+  synthetic_scope
+
+private theorem perioperativeDay_scope : perioperativeDay.Scope none := by
+  synthetic_scope
+
+private theorem plasmaRasDay_scope : plasmaRasDay.Scope none := by
+  synthetic_scope
+
+private theorem lungPanelDay_scope : lungPanelDay.Scope none := by
+  synthetic_scope
+
+private theorem retinalDay_scope : retinalDay.Scope none := by
+  synthetic_scope
+
+private def coverageDays : List SyntheticDay :=
+  [⟨rawDifferential 1, some [1], rawDifferential_scope⟩,
+   ⟨microscopyAndPuncture, none, early_division_scopes.1⟩,
+   ⟨flowDay, some [5], early_division_scopes.2.1⟩,
+   ⟨sensitivityDay, none, early_division_scopes.2.2⟩,
+   ⟨registeredGroupsDay 99, some [20, 33, 70, 90, 91, 93], additional_division_scopes.2⟩,
+   ⟨markerDay, none, additional_division_scopes.1⟩,
+   ⟨immunologyDay, none, immunology_day_scope⟩,
+   ⟨organismDay, none, organism_day_scope⟩,
+   ⟨classTiterDay, none, classTiterDay_scope⟩,
+   ⟨panelDay, none, panelDay_scope⟩,
+   ⟨granulocyteDay, none, granulocyteDay_scope⟩,
+   ⟨geneticBundleDay, none, geneticBundleDay_scope⟩,
+   ⟨tissueDay, none, tissueDay_scope⟩,
+   ⟨leukemiaFollowupDay, none, leukemiaFollowupDay_scope⟩,
+   ⟨immuneTestingDay, none, immuneTestingDay_scope⟩,
+   ⟨flt3Day, none, flt3Day_scope⟩,
+   ⟨jak2Day, none, jak2Day_scope⟩,
+   ⟨chorionicDay, none, chorionicDay_scope⟩,
+   ⟨fertilityDay, none, fertilityDay_scope⟩,
+   ⟨individualLabDay, none, individualLabDay_scope⟩,
+   ⟨egfrDay, none, egfrDay_scope⟩,
+   ⟨bladderDay, none, bladderDay_scope⟩,
+   ⟨cancerGeneticsDay, none, cancerGeneticsDay_scope⟩,
+   ⟨profilingDay, none, profilingDay_scope⟩,
+   ⟨perioperativeDay, none, perioperativeDay_scope⟩,
+   ⟨plasmaRasDay, none, plasmaRasDay_scope⟩,
+   ⟨lungPanelDay, none, lungPanelDay_scope⟩,
+   ⟨retinalDay, none, retinalDay_scope⟩]
+
+theorem coverage_days_determine :
+    ∀ fixture ∈ coverageDays,
+      ∃ r, fixture.input.Permits fixture.selected r ∧
+        ∀ other, fixture.input.Permits fixture.selected other → other = r :=
+  fun fixture _ => determines fixture.input fixture.selected fixture.scope
+
+private def Item.constructorName : Item → String
+  | .urine _ => "urine"
+  | .specialUrine _ => "specialUrine"
+  | .sediment _ => "sediment"
+  | .fecal _ => "fecal"
+  | .punctureFluid _ => "punctureFluid"
+  | .tumorTissue _ => "tumorTissue"
+  | .morphology _ => "morphology"
+  | .chemistry _ => "chemistry"
+  | .ketone _ => "ketone"
+  | .coagulation _ => "coagulation"
+  | .endocrine _ => "endocrine"
+  | .geneticDisease _ => "geneticDisease"
+  | .alpPag => "alpPag"
+  | .tumorMarker _ => "tumorMarker"
+  | .rhFactor _ => "rhFactor"
+  | .hepatitis _ => "hepatitis"
+  | .specificIge _ => "specificIge"
+  | .viralTiter _ => "viralTiter"
+  | .classTiter _ _ => "classTiter"
+  | .autoantibody _ => "autoantibody"
+  | .individual _ => "individual"
+  | .other _ => "other"
+
+example (key : SpecimenSelectionInventory.ItemKey) : (Item.other key).supported = false := rfl
+
+private def coverageRows : List (Performance Item) :=
+  coverageDays.flatMap (·.input.rows)
+
+example : (coverageRows.map (·.item.constructorName)).eraseDups.isPerm
+    ["urine", "specialUrine", "sediment", "fecal", "punctureFluid", "tumorTissue", "morphology",
+      "chemistry", "ketone", "coagulation", "endocrine", "geneticDisease", "alpPag", "tumorMarker",
+      "rhFactor", "hepatitis", "specificIge", "viralTiter", "classTiter", "autoantibody",
+      "individual"] = true := by decide
+
+example : (coverageRows.map (·.item.division)).eraseDups.isPerm
+    (["D000", "D001", "D002", "D002-2", "D003", "D004", "D004-2", "D004-3", "D005", "D006",
+      "D007", "D008", "D009", "D010", "D011", "D012", "D013", "D014", "D015", "D016",
+      "D017", "D018", "D019", "D019-2", "D020", "D021", "D022", "D023", "D023-2"] ++
+      ((List.range 30).map (· + 2)).map (divisionName 6)) = true := by decide
+
+private def bundleWitness (entry : BundleEntry) (day : Input) : Bool :=
+  day.rows.any fun row =>
+    entry.accepts row.item && Input.needsBundle row &&
+      (day.bundleAssignment row).any (·.route == entry.route)
+
+theorem bundle_inventory_has_witnesses :
+    bundleInventory.all (fun entry => coverageDays.any (fun day => bundleWitness entry day.input)) =
+      true := by decide
+
+example : tissueGroup.simple.length = 1 ∧ tissueGroup.complex.length = 1 ∧
+    (geneticBundleDay.geneticAssessments.map (List.map Individual.points)) = some [5820] := by decide
+
+-- 現行の日次評価はD012項11と項46の併存を保留する。
+example :
+    let classRows := classTiterDay.rows.map (fun row => { row with id := 5 })
+    let both := { immunologyDay with rows := immunologyDay.rows ++ classRows }
+    (both.extraBundlePoints []).isNone ∧ (both.prepare none).isNone := by decide
 
 end
 
