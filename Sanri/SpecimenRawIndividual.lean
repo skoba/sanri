@@ -13,13 +13,14 @@ structure Individual where
   points : Nat
   plasmaPanelItem : Option D006PlasmaPanel.DrawItem := none
   selectionKey : Option SpecimenSelectionInventory.ItemKey := none
+  rapidListed : Option Bool := none
 
 namespace Individual
 
 private def fromRule {Context Result Item : Type} (row : Performance Item)
     (test : SpecimenJudgment.Test) (ctx : Context) (rules : List (Rule Context Result))
     (result : Result) (project : Result → Nat) (_ : Satisfies rules ctx result) : Individual :=
-  ⟨{ row with item := test }, project result, none, none⟩
+  ⟨{ row with item := test }, project result, none, none, none⟩
 
 def d006_2 (c : D006Leukemia.D006_2.Context) (row : Performance Unit) (ordinary : SpecimenJudgment.Category)
     (eligible : D006Leukemia.D006_2.Eligible c) (_site : row.site = c.site) : Individual :=
@@ -373,13 +374,13 @@ def d023 (c : D023.OutpatientInput) (row : Performance D023.OutpatientTest)
   let key := match row.item with
     | .groupStrep _ => some ("D023", "groupAStrep")
     | item => (dnaSelectionKey item).map ("D023", ·)
-  ⟨{ row with item := c.test.judgmentTest }, c.points, none, key⟩
+  ⟨{ row with item := c.test.judgmentTest }, c.points, none, key, none⟩
 
 def d023Reference (a : D023References.Assessment) (row : Performance Unit) (p : Nat)
     (_valid : a.Valid) (_id : a.legacy.1 = row.id)
     (_anchor : ∀ c, a = .mycobacteria c → c.performance = row)
     (_rate : a.legacy.2.points = some p) : Individual :=
-  ⟨{ row with item := a.legacy.2.judgmentTest }, p, none, none⟩
+  ⟨{ row with item := a.legacy.2.judgmentTest }, p, none, none, none⟩
 
 def d001 (c : D001.Context) (p : Nat) (_eligible : D001.Eligible c)
     (rate : Satisfies D001.rules c p) : Individual :=
@@ -437,7 +438,40 @@ def d015 (c : D015.Context) (_eligible : D015.Eligible c)
     (specialistWrittenReport : Bool) : Individual :=
   { fromRule c.performance (D015.judgmentTest c.item specialistWrittenReport)
       c.item D015.rates c.item.points id ((D015.rate_iff _ _).mpr rfl) with
-    selectionKey := (proteinSelectionKey c.item).map ("D015", ·) }
+    selectionKey := (proteinSelectionKey c.item).map ("D015", ·)
+    rapidListed := if c.item == .crpQual then none else some (c.item == .crp) }
+
+theorem d006_4_points (c : D006Genetic.Context) (eligible : D006Genetic.Eligible c) :
+    DeterminesAt D006Genetic.rules c ∧
+      D006Genetic.PermitsPoints c (d006_4 c eligible).points :=
+  ⟨D006Genetic.determines c eligible, (D006Genetic.permits_points_iff _ _).mpr ⟨eligible, rfl⟩⟩
+
+theorem d016_points (c : D016.Context) (eligible : D016.Eligible c) (p : Nat) :
+    D016.PermitsRate c p ↔ p = (d016 c eligible).points := by
+  rw [D016.PermitsRate, and_iff_right eligible, D016.rate_iff]
+  rfl
+
+theorem d017_points (c : D017.Context) (base extra : Nat) (scope : D017.InScope c)
+    (rate : Satisfies D017.resultRules c (some (base, extra))) :
+    DeterminesAt D017.resultRules c ∧
+      ∀ r, Satisfies D017.resultRules c r →
+        r = some (base, extra) ∧ (d017 c base extra scope rate).points = base + extra :=
+  ⟨D017.determines c scope, fun r h => ⟨(D017.determines c scope).2 r _ h rate, rfl⟩⟩
+
+theorem d019_points (c : D019.Context) (scope : D019.InScope c) (p : Nat) :
+    Satisfies D019.rates c p ↔ p = (d019 c scope).points := by
+  rw [D019.rates_iff, and_iff_right scope.1]
+  rfl
+
+theorem d020_points (c : D020.Context) (scope : D020.InScope c)
+    (rate : Satisfies D020.rates c c.performance.item.points) (p : Nat) :
+    Satisfies D020.rates c p ↔ p = (d020 c scope rate).points :=
+  ⟨fun h => (D020.determines c scope).2 p _ h rate, fun h => h.symm ▸ rate⟩
+
+theorem d021_points (c : D021.Context) (scope : D021.InScope c)
+    (rate : Satisfies D021.rates c D021.points) (p : Nat) :
+    Satisfies D021.rates c p ↔ p = (d021 c scope rate).points :=
+  ⟨fun h => (D021.determines c scope).2 p _ h rate, fun h => h.symm ▸ rate⟩
 
 end Individual
 end Sanri.MedicalFee.SpecimenRawDay

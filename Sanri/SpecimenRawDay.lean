@@ -69,6 +69,25 @@ def Item.supported : Item → Bool
   | .individual _ => true
   | .other _ => false
 
+/-- 令和8年告示71号・別表第九の二。項や枝を識別できる型だけを使う。
+`none` はこの経路で照合できない検査。加算用の同一項目IDは別に保持する。 -/
+def Item.rapidListed : Item → Option Bool
+  | .urine _ => some true
+  | .sediment m => some (m == .microscopy)
+  | .fecal i =>
+    if i == .hemoglobinQualitative then none else some (i == .hemoglobin)
+  | .morphology c => some ([.esr, .completeBloodCount, .hemoglobinA1c].contains c.item)
+  | .coagulation i => some ([.prothrombinTime, .fdpQual, .fdpSemi, .fdpQuant, .dDimer].contains i)
+  | .chemistry i =>
+    some ([.totalBilirubin, .totalProtein, .albumin, .bun, .creatinine, .uricAcid,
+      .alp, .cholinesterase, .gammaGT, .triglycerides, .sodium, .potassium, .calcium,
+      .glucose, .ld, .ck, .hdlCholesterol, .totalCholesterol, .ast, .alt,
+      .ldlCholesterol].contains i.billingItem)
+  | .endocrine i => some ([.tsh, .ft4, .ft3].contains i)
+  | .tumorMarker i => some (([⟨1, 0⟩, ⟨2, 0⟩, ⟨8, 0⟩, ⟨8, 1⟩] : List D009.Item).contains i)
+  | .individual _ | .other _ => none
+  | _ => some false
+
 /-- D007の併測について試す単位。条項ごとに指定する。 -/
 inductive CotestReading where
   | simultaneous | specimen | day
@@ -138,8 +157,7 @@ structure Input where
   /-- 当日の実施IDに対応する確認済みの加算条件。none は候補なしを確認済み。 -/
   emergency : Nat → Option SpecimenOutpatientDay.EmergencyTest
   rapid : Nat → Option SpecimenOutpatientDay.RapidTest
-  /-- 迅速加算の指定と実施項目IDを確認した台帳。some none は指定外を表す。
-  指定の資料・適用日と、同じ項目に使うIDは原実施の照合入力。 -/
+  /-- 一覧から指定を導出できない実施の確認入力。some none は確認済み指定外。 -/
   rapidDesignation : Nat → Option (Option Nat) := fun _ => none
   /-- 非採用又は通知(2)に列挙されない包括での項目数の扱い。 -/
   rapidOtherBasis : Nat → Option Bool := fun _ => none
@@ -1885,6 +1903,76 @@ theorem rh_rate_projection (g : D011.Context) (p : Nat) :
     Satisfies D011.rules g p ↔ p = g.performance.item.points :=
   D011.rate_iff g p
 
+/-- 日次で使う点数式と、区分別規則の結果との対応。型付き群の作成と
+適格性の確認は、点数の射影とは別の条件として扱う。 -/
+theorem daily_d004_2_points (g : D004Tumor.Group) (valid : g.Valid)
+    (r : D004Tumor.GroupResult) :
+    DeterminesAt D004Tumor.groupRules g ∧
+      (Satisfies D004Tumor.groupRules g r ↔ r = D004Tumor.groupPoints g) :=
+  ⟨D004Tumor.group_determines g valid, by rw [D004Tumor.group_satisfies_iff, and_iff_right valid]⟩
+
+theorem daily_d006_points (g : D006.DrawGroup) (valid : g.Valid) :
+    DeterminesAt D006.drawRules g ∧
+      ∀ r, Satisfies D006.drawRules g r → r.total = D006.drawPoints g :=
+  ⟨D006.draw_determines g valid, fun r h => (D006.draw_satisfies_iff g r |>.mp h).2.2.2⟩
+
+theorem daily_d007_points (items : List BloodChemistry.Item) (p : Nat) :
+    DeterminesAt [BloodChemistry.pointsRule] items ∧
+      (BloodChemistry.pointsRule.holds items p ↔ p = BloodChemistry.pointsForItems items) :=
+  ⟨BloodChemistry.determines_points items, BloodChemistry.pointsRule_iff items p⟩
+
+theorem daily_d008_points (items : List D008.BundleItem) (p : Nat) :
+    DeterminesAt D008.bundleRules items ∧
+      (Satisfies D008.bundleRules items p ↔ p = D008.bundlePoints items) :=
+  ⟨D008.bundle_determines items trivial, D008.bundle_iff items p⟩
+
+theorem daily_d009_points (g : D009.Bundle) (eligible : g.Eligible) (p : Nat) :
+    DeterminesAt D009.bundleRules g.items ∧
+      (Satisfies D009.bundleRules g.items p ↔ p = D009.bundlePoints g.items) :=
+  ⟨D009.bundle_determines g eligible, D009.bundle_iff g.items p⟩
+
+theorem daily_d011_points (g : D011.Context) (eligible : D011.Eligible g) (p : Nat) :
+    DeterminesAt D011.rules g ∧
+      (Satisfies D011.rules g p ↔ p = g.performance.item.points) :=
+  ⟨D011.determines g eligible, rh_rate_projection g p⟩
+
+theorem daily_d012_11_points (g : D012.ViralGroup) (assessed : g.Assessed) (p : Nat) :
+    DeterminesAt D012.viralRules g ∧
+      (Satisfies D012.viralRules g p ↔
+        p = SpecimenTests.groupedBase .viralAntibodies g.targetCount 79) :=
+  ⟨D012.viral_determines g assessed, D012.viral_legacy_iff g p⟩
+
+theorem daily_d012_46_points (g : D012.ClassGroup) (assessed : g.Assessed) (p : Nat) :
+    DeterminesAt D012.classGroupRules g ∧
+      (Satisfies D012.classGroupRules g p ↔
+        p = SpecimenTests.groupedBase .classSpecificViralAntibodies g.targetCount 200) :=
+  ⟨D012.class_group_determines g assessed, D012.class_group_legacy_iff g p⟩
+
+theorem daily_d013_points (g : D013.DrawGroup) (assessed : g.Assessed) (count p : Nat)
+    (sameCount : count = g.count) :
+    DeterminesAt D013.bundleRules g ∧
+      (Satisfies D013.bundleRules g p ↔
+        p = SpecimenTests.groupedBase .hepatitis count g.standardSum) :=
+  ⟨D013.bundle_determines g assessed, sameCount ▸ D013.bundle_iff g p⟩
+
+theorem daily_d014_points (g : D014.BundleGroup) (assessed : g.Assessed) (p : Nat) :
+    DeterminesAt D014.bundleRules g ∧
+      (Satisfies D014.bundleRules g p ↔
+        p = SpecimenTests.groupedBase .autoantibodies g.count g.sum) :=
+  ⟨D014.bundle_determines g assessed, D014.bundle_iff g p⟩
+
+theorem daily_d015_points (g : D015.IgeDraw) (assessed : g.Assessed) (p : Nat) :
+    DeterminesAt D015.igeRules g ∧
+      (Satisfies D015.igeRules g p ↔
+        p = SpecimenTests.groupedBase .specificIgE g.tests.length 0) :=
+  ⟨D015.ige_determines g assessed, D015.ige_legacy_iff g p⟩
+
+theorem daily_d006_27_points (d : D006PlasmaPanel.Draw) (xs : List D006PlasmaPanel.Assessed)
+    (assessed : d.Assesses xs) (p : D006PlasmaPanel.DrawPoints) :
+    DeterminesAt D006PlasmaPanel.bundleRules xs ∧
+      (Satisfies D006PlasmaPanel.bundleRules xs p ↔ p = D006PlasmaPanel.bundlePoints xs) :=
+  ⟨D006PlasmaPanel.determines_draw d xs assessed, D006PlasmaPanel.bundle_iff xs p⟩
+
 private def Input.rapidBasis (c : Input) (choices : List GroupChoice) (id : Nat) :
     Option RapidCountBasis := do
   let row ← c.rows.find? (·.id == id)
@@ -1921,18 +2009,56 @@ private def Input.rapidBasis (c : Input) (choices : List GroupChoice) (id : Nat)
     else some .individual
   | _ => some .individual
 
+private def Input.rapidListed (c : Input) (id : Nat) : Option Bool := do
+  let row ← c.rows.find? (·.id == id)
+  match row.item with
+  | .individual _ =>
+    let assessed ← c.individualFacts id
+    match assessed.selectionKey with
+    | some ("D017", key) => some (key == Individual.microscopyKey .otherMicroscopy)
+    | _ => assessed.rapidListed
+  | item => item.rapidListed
+
+/-- 指定該当性を導出しても、同一項目IDと実施事実は検査記録に従う。 -/
+private def resolveRapidDesignation (listed : Option Bool) (test : Option SpecimenOutpatientDay.RapidTest)
+    (confirmed : Option (Option Nat)) : Option (Option Nat) :=
+  match listed with
+  | some false => some none
+  | some true => some (test.map (·.item))
+  | none => confirmed
+
+theorem rapid_designation_agrees (t : SpecimenOutpatientDay.RapidTest) :
+    resolveRapidDesignation (some true) (some t) none =
+      resolveRapidDesignation none (some t) (some (some t.item)) ∧
+    resolveRapidDesignation (some false) (some t) none =
+      resolveRapidDesignation none (some t) (some none) := ⟨rfl, rfl⟩
+
+private def checkedRapidTest (listed : Option Bool) (test : Option SpecimenOutpatientDay.RapidTest)
+    (confirmed : Option (Option Nat)) : Option (Option SpecimenOutpatientDay.RapidTest) := do
+  let designation ← resolveRapidDesignation listed test confirmed
+  match test, designation with
+  | none, _ => some none
+  | some t, some key =>
+    if t.item != key || !(listed.getD t.designated) then none
+    else some (some { t with designated := true })
+  | some t, none =>
+    if listed.getD t.designated then none else some none
+
+theorem rapid_test_agrees (t : SpecimenOutpatientDay.RapidTest) :
+    checkedRapidTest (some t.designated) (some t) none =
+      checkedRapidTest none (some t) (some (if t.designated then some t.item else none)) := by
+  cases t
+  rename_i designated performed explained care outpatient
+  cases designated <;> simp [checkedRapidTest, resolveRapidDesignation]
+
 private def Input.checkedRapid (c : Input) (choices : List GroupChoice) (day : Day)
     (rows : List DayTest) : Option Day := do
   if c.additions.selection != .rapid then return day
   let candidates ← rows.mapM fun row => do
-    let designation ← c.rapidDesignation row.id
-    match row.rapid, designation with
-    | none, _ => some none
-    | some t, some key =>
-      if t.item != key || !t.designated then none else
-        (c.rapidBasis choices row.id).map fun basis => some (t, basis)
-    | some t, none =>
-      if t.designated then none else some none
+    let test ← checkedRapidTest (c.rapidListed row.id) row.rapid (c.rapidDesignation row.id)
+    match test with
+    | none => some none
+    | some t => (c.rapidBasis choices row.id).map fun basis => some (t, basis)
   day.withAssessedRapid (candidates.filterMap id)
 
 /-- 元の事実と選択を日次評価へ渡す。対応範囲外・確認不足はいずれも none。 -/
@@ -2767,6 +2893,30 @@ example :
 
 example : total generatedGroupsDay (some [20, 33, 70, 90, 91, 93]) = some 5737 := by decide
 example : total generatedGroupsDay (some [20, 33, 70, 91, 92, 94]) = some 5754 := by decide
+-- D013の最初の包括境界。三実施から同時選択で一つを除いた二件を比較する。
+example :
+    let rows := generatedGroupsDay.rows.filter (fun row => [93, 94, 95].contains row.id)
+    let c := { generatedGroupsDay with rows := rows }
+    let choices : List GroupChoice := [⟨⟨D013.bundleNote.source, [93, 94], 1⟩, [93]⟩]
+    c.extraBundlePoints choices = some [228] ∧
+      ({ c with hepatitisCountReading := some .performed }).extraBundlePoints choices = some [290] :=
+  by decide
+
+example (g : D013.DrawGroup) (h : g.count = 2) (sum : g.standardSum = 228) :
+    Satisfies D013.bundleRules g 228 ∧
+      ¬ Satisfies D013.bundleRules g (SpecimenTests.groupedBase .hepatitis 3 g.standardSum) := by
+  simp [D013.bundle_iff, h, sum, SpecimenTests.groupedBase]
+
+example (g : D013.DrawGroup) (n : Nat) (h : n < 3) (k : g.count < 3) :
+    SpecimenTests.groupedBase .hepatitis n g.standardSum =
+      SpecimenTests.groupedBase .hepatitis g.count g.standardSum := by
+  have hn4 : n ≠ 4 := by omega
+  have hn3 : n ≠ 3 := by omega
+  have hg4 : g.count ≠ 4 := by omega
+  have hg3 : g.count ≠ 3 := by omega
+  simp [SpecimenTests.groupedBase, show ¬ 5 ≤ n by omega, show ¬ 5 ≤ g.count by omega,
+    hn4, hn3, hg4, hg3]
+
 example :
     total { generatedGroupsDay with cholesterolReading := some .simultaneous }
       (some [20, 33, 70, 93]) = some 5755 := by decide
@@ -2893,7 +3043,7 @@ example :
     c.groups.isNone := by decide
 
 private def rapidOnMixedDay : Input :=
-  let designated := [30, 31, 32]
+  let designated := [10, 11, 20]
   { sevenCategoryDay with
     additions := { sevenCategoryDay.additions with selection := .rapid }
     rapidDesignation := fun id => some (if designated.contains id then some id else none)
@@ -2906,6 +3056,25 @@ example :
 
 example : ({ rapidOnMixedDay with rapidDesignation := fun _ => none }.prepare
     (some [20, 33, 70])).isNone := by decide
+
+private def rapidCapDay (ids : List Nat) : Input :=
+  { rapidOnMixedDay with
+    rapid := fun id => if ids.contains id then some ⟨id, true, true, true, true, true⟩
+      else none }
+
+example :
+    let selected := some [20, 33, 70]
+    let fallback := fun (id : Nat) => if id == 80 || id == 82 then some none else none
+    let unconfirmed := { rapidOnMixedDay with rapidDesignation := fallback }
+    (unconfirmed.prepare selected).map (fun (day, _) => day.additions.rapidCandidates []) =
+      (rapidOnMixedDay.prepare selected).map (fun (day, _) => day.additions.rapidCandidates []) := by decide
+
+example :
+    let selected := some [20, 33, 70]
+    let candidates := fun ids => ((rapidCapDay ids).prepare selected).map
+      (fun (day, _) => let n := (day.additions.rapidCandidates []).length; (n, 10 * min 5 n))
+    candidates [10, 11, 12, 13] = some (4, 40) ∧
+      candidates [10, 11, 12, 13, 14, 20] = some (6, 50) := by decide
 
 private def emergencyOnMixedDay : Input :=
   { sevenCategoryDay with
@@ -4006,6 +4175,37 @@ example : breakdownSummary immunologyDay none =
 
 example : breakdownSummary organismDay none =
     some ([240, 315, 376, 165, 415, 70, 185, 100], 294, [], 2160) := by decide
+
+example :
+    D004Tumor.simpleBundlePoints 1 = none ∧ D004Tumor.simpleBundlePoints 2 = some 4000 ∧
+      D004Tumor.complexBundlePoints 1 = none ∧ D004Tumor.complexBundlePoints 2 = some 8000 :=
+  by decide
+
+example :
+    let rows : List D006PlasmaPanel.Assessed :=
+      ([D006PlasmaPanel.Item.metEx14, .ntrk].zipIdx).map fun (item, id) =>
+        ⟨{ id, site, item := .panel item, draw := some 1 }, item.points⟩
+    (D006PlasmaPanel.bundlePoints rows).higher = 8000 := by decide
+
+-- D015は同じ採血、異なる抗原14種で上限を超える。
+example :
+    let rows : List (Performance Item) := (List.range 14).map fun id =>
+      { id, site, item := .specificIge (some id), draw := some 1 }
+    ({ base with rows }).extraBundlePoints [] = some [1430] := by decide
+
+-- D014は同日の対象三項目で包括に切り替わる。
+example :
+    let items : List D014.Item := [.rnpQuant, .smQuant, .ssbQuant]
+    let rows : List (Performance Item) := items.zipIdx.map fun (item, id) =>
+      { id, site, item := .autoantibody item }
+    ({ base with rows, autoantibodyDayConfirmed := true }).extraBundlePoints [] = some [490] := by decide
+
+-- D012項46の異なる三対象。同時併測の採否を固定した後の包括式を検査する。
+example :
+    let targets := [D012.Target.rubella, .measles, .mumps]
+    let rows : List (Performance Item) := targets.zipIdx.map fun (target, id) =>
+      { id, site, item := .classTiter target .igg, specimen := some 1 }
+    ({ base with rows }).extraBundlePoints [] = some [400] := by decide
 
 private structure SyntheticDay where
   input : Input
