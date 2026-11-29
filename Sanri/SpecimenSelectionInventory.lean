@@ -11,7 +11,7 @@ inductive UnitKind where
   deriving DecidableEq, Repr
 
 inductive DayRegistration where
-  | identified | conditional
+  | identified | conditional | viralAntibody
   deriving DecidableEq
 
 inductive OutsideReason where
@@ -284,10 +284,10 @@ def inventory : List Entry := [
     (outsideReason := some .role),
   entry "notice/D012/paragraph/38/i" .virus (some (2, 1))
     [] true (some false)
-    (outsideReason := some .key),
+    (dayRegistration := some .viralAntibody),
   entry "notice/D012/paragraph/38/u" .unresolved (some (2, 1))
     [("D012", "classSpecificTiter"), ("D012", "viralTiter")] true (some false)
-    (outsideReason := some .key),
+    (dayRegistration := some .viralAntibody),
   entry "notice/D012/paragraph/43/i" .unresolved (some (2, 1))
     [("D012", "pertussisAntigen"), ("D023", "pertussisGroup"), ("D023", "respiratoryPanelCovid"), ("D023", "respiratoryPanelWithoutCovid")] true (some false)
     (outsideReason := some .role),
@@ -523,8 +523,8 @@ def Entry.evidence (g : Entry) : Evidence :=
   | "notice/D012/paragraph/32" => ⟨some "同時", none, false⟩
   | "notice/D012/paragraph/34" => ⟨some "併せて算定", none, false⟩
   | "notice/D012/paragraph/36" => ⟨some "併せて実施", none, false⟩
-  | "notice/D012/paragraph/38/i" => ⟨some "同一ウイルス", some "virusClassGroup", false⟩
-  | "notice/D012/paragraph/38/u" => ⟨some "併せて測定", none, false⟩
+  | "notice/D012/paragraph/38/i" => ⟨some "同一ウイルス", some "classSpecificChoice", false⟩
+  | "notice/D012/paragraph/38/u" => ⟨some "併せて測定", some "viralClassChoice", false⟩
   | "notice/D012/paragraph/43/i" => ⟨some "併せて実施", some "infectionGroup", false⟩
   | "notice/D012/paragraph/48/e" => ⟨some "併せて実施", some "infectionGroup", false⟩
   | "notice/D012/paragraph/56" => ⟨some "併せて実施", some "infectionGroup", false⟩
@@ -598,7 +598,7 @@ def Entry.memberGap (g : Entry) : Option String :=
     | "primary/D006-4/note/2" => some "対象疾患と等級の構成。項番の組では疾患を区別できない"
     | "notice/D007/paragraph/38" => some "同一項目の反復。構成は採否を適用する日次の実施ID"
     | "notice/D008/paragraph/4" => some "血液と尿で同一項番。同時実施と検体種を区別するキーが必要"
-    | "notice/D012/paragraph/38/i" => some "項46の同一ウイルスのIgGとIgM。ウイルスとクラスのキーが必要"
+    | "notice/D012/paragraph/38/i" => some "項番の対は空。日次では項46のウイルスと抗体クラスを照合"
     | "notice/D023/paragraph/16/u" => some "内視鏡廃液由来の検査とD419項1の採取との照合が必要"
     | "notice/D023/paragraph/39/i" => some "対象病原体と核酸検査の種類を枝まで分ける必要がある"
     | "notice/D023-2/paragraph/1/i" => some "相手はD023項17のうちメチシリン耐性遺伝子。検査種類のキーが必要"

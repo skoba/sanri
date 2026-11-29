@@ -869,7 +869,6 @@ private def outsideDivisions (g : SpecimenSelectionInventory.Entry) : List Strin
     | "primary/D006-4/note/2" => ["D006-4"]
     | "notice/D007/paragraph/38" => ["D007"]
     | "notice/D008/paragraph/4" => ["D008"]
-    | "notice/D012/paragraph/38/i" => ["D012"]
     | "notice/D023/paragraph/16/u" => ["D023", "D419"]
     | "notice/D023/paragraph/39/i" => ["D023"]
     | "notice/D023-2/paragraph/1/i" => ["D023-2", "D023"]
@@ -1059,9 +1058,13 @@ def Input.generateRegistered (c : Input) (entry : SpecimenSelectionInventory.Ent
     c.selectionCondition).toOption
 
 /-- 構成を照合した群を日次に渡す。適用条件と採否は未確認なら保留する。 -/
+private def genericRegistrations :=
+  SpecimenSelectionInventory.inventory.filter (fun g =>
+    g.dayRegistration.isSome && g.dayRegistration != some .viralAntibody)
+
 def Input.registeredChoices (c : Input) : Option (List GroupChoice) := do
   if (c.registrationRows.map Performance.item).eraseDups.length < 2 then return []
-  let entries := SpecimenSelectionInventory.inventory.filter (·.dayRegistration.isSome)
+  let entries := genericRegistrations
   let groups ← entries.mapM fun entry => do
     let groups ← c.generateRegistered entry
     groups.mapM (checkedRegisteredChoice c entry.source)
@@ -1071,7 +1074,7 @@ private theorem registered_choice_included (c : Input) {choices : List GroupChoi
     (checked : c.registeredChoices = some choices)
     (enough : ¬ (c.registrationRows.map Performance.item).eraseDups.length < 2)
     {entry : SpecimenSelectionInventory.Entry}
-    (registered : entry ∈ SpecimenSelectionInventory.inventory.filter (·.dayRegistration.isSome))
+    (registered : entry ∈ genericRegistrations)
     {groups : List SpecimenSelectionGeneration.Instance}
     (generated : c.generateRegistered entry = some groups)
     {group : SpecimenSelectionGeneration.Instance} (member : group ∈ groups) :
@@ -1100,11 +1103,176 @@ private def Input.ketoneChoices (c : Input) : Option (List GroupChoice) := do
     let projected ← groupProjection group existing.group
     return ⟨projected, [retained.id]⟩
 
-/-- 照合済みの共通採否とD007(9)が指定する採否を、既存の日次の選択に合流させる。 -/
+private def Item.titerContext (p : Performance Item) : Option D012.Context :=
+  match p.item with
+  | .viralTiter target => some { performance := { p with item := .local .viralTiter }
+                                 target := some target }
+  | .classTiter target antibody => some {
+      performance := { p with item := .local .classSpecificTiter }
+      target := some target, antibodyClass := some antibody }
+  | _ => none
+
+private def isClassTiter (p : D012.Context) : Bool :=
+  p.performance.item == .local .classSpecificTiter
+
+private def titerBucketKey (reading : CotestReading) (p : D012.Context) :=
+  SpecimenSelectionGeneration.unitKey reading.generationReading.unit { p.performance with item := ("D012", "") }
+
+private def titerBuckets (c : Input) (id : String) (rows : List D012.Context) :
+    Option (List (List D012.Context)) := do
+  let reading ← c.selectionReading id
+  let keys ← rows.mapM (titerBucketKey reading)
+  return keys.eraseDups.map fun key => rows.filter (fun p => titerBucketKey reading p == some key)
+
+private def titerChoice (source : SourceRef) (rows : List D012.Context) (keep : List Nat) :
+    GroupChoice :=
+  ⟨⟨source, rows.map (·.performance.id), keep.length⟩, keep⟩
+
+private def Input.confirmedTiterIds (c : Input) (rows : List D012.Context) : Option (List Nat) :=
+  (rows.mapM fun p => (c.selectionKeep p.performance.id).map fun keep =>
+    if keep then some p.performance.id else none).map (List.filterMap id)
+
+private def mixedTiters (rows : List D012.Context) : Bool :=
+  rows.any isClassTiter && rows.any (fun p => !isClassTiter p)
+
+private def mixedClasses (rows : List D012.Context) : Bool :=
+  rows.any (fun p => p.antibodyClass == some .igg) &&
+    rows.any (fun p => p.antibodyClass == some .igm)
+
+private def checkedCrossTiterChoice (bucket : List D012.Context) (keep : List Nat) :
+    Option GroupChoice :=
+  let kept := bucket.filter (fun p => keep.contains p.performance.id)
+  if kept.isEmpty || mixedTiters kept then none
+  else some (titerChoice D012.viralClassChoice.source bucket keep)
+
+private def Input.viralCrossChoices (c : Input) (rows : List D012.Context) :
+    Option (List GroupChoice) := do
+  if !mixedTiters rows then return []
+  let buckets ← titerBuckets c D012.viralClassChoice.id rows
+  (buckets.filter mixedTiters).mapM fun bucket => do
+    let keep ← c.confirmedTiterIds bucket
+    checkedCrossTiterChoice bucket keep
+
+/-- ウの候補群で確認した採否を区分別制約へ射影する。 -/
+theorem viral_cross_projection (bucket : List D012.Context) (keep : List Nat)
+    (p : D012.Context) (g : D012.Combined)
+    (combined : p.combined = some g) (valid : g.Valid p.performance)
+    (members : g.members = bucket.map (·.performance))
+    (chosen : g.selected = some keep)
+    (member : p ∈ bucket) (choice : GroupChoice)
+    (checked : checkedCrossTiterChoice bucket keep = some choice)
+    (kept : p.performance.id ∈ choice.selected) :
+    D012.viralClassChoice.holds p () := by
+  unfold checkedCrossTiterChoice at checked
+  dsimp only at checked
+  split at checked
+  · contradiction
+  rename_i accepted
+  have separated : mixedTiters (bucket.filter (fun q => keep.contains q.performance.id)) = false :=
+    (Bool.or_eq_false_iff.mp (Bool.eq_false_iff.mpr accepted)).2
+  obtain rfl := Option.some.inj checked.symm
+  have retainedId : p.performance.id ∈ keep := kept
+  change _ → _
+  intro applies
+  refine ⟨g, combined, valid, fun _ => ⟨keep, chosen, retainedId, ?_⟩⟩
+  intro q hq hkeep
+  obtain ⟨row, hrow, rfl⟩ := List.mem_map.mp (members ▸ (List.mem_filter.mp hq).1)
+  have hp : p ∈ bucket.filter (fun q => keep.contains q.performance.id) := by simp [member, retainedId]
+  have hr : row ∈ bucket.filter (fun q => keep.contains q.performance.id) := by simp [hrow, hkeep]
+  have other := (List.mem_filter.mp hq).2
+  simp only [List.mem_cons, List.not_mem_nil, or_false] at applies
+  rcases applies with hv | hc
+  · have rowClass : isClassTiter row = true := by simpa [hv, isClassTiter] using other
+    have pViral : (!isClassTiter p) = true := by simp [isClassTiter, hv]
+    have hasViral : (bucket.filter (fun q => keep.contains q.performance.id)).any
+        (fun q => !isClassTiter q) = true := List.any_eq_true.mpr ⟨p, hp, pViral⟩
+    rw [mixedTiters, List.any_eq_true.mpr ⟨row, hr, rowClass⟩, hasViral] at separated
+    contradiction
+  · have rowViral : row.performance.item = .local .viralTiter := by
+      simpa [hc] using other
+    have pClass : isClassTiter p = true := by simp [isClassTiter, hc]
+    have rowOther : (!isClassTiter row) = true := by simp [isClassTiter, rowViral]
+    have hasViral : (bucket.filter (fun q => keep.contains q.performance.id)).any
+        (fun q => !isClassTiter q) = true := List.any_eq_true.mpr ⟨row, hr, rowOther⟩
+    rw [mixedTiters, List.any_eq_true.mpr ⟨p, hp, pClass⟩, hasViral] at separated
+    contradiction
+
+private def checkedIgTiterChoice (bucket : List D012.Context) (cross : List GroupChoice)
+    (keep : List Nat) : Option GroupChoice :=
+  if keep.length == 1 || (keep.isEmpty &&
+      bucket.all (fun p => !retained cross p.performance.id)) then
+    some (titerChoice D012.classSpecificChoice.source bucket keep)
+  else none
+
+private def Input.viralIgChoices (c : Input) (rows : List D012.Context)
+    (cross : List GroupChoice) : Option (List GroupChoice) := do
+  let classes := rows.filter isClassTiter
+  let targets := (classes.map (·.target)).eraseDups
+  let groups ← targets.mapM fun target => do
+    let sameTarget := classes.filter (·.target == target)
+    if !mixedClasses sameTarget then return []
+    let buckets ← titerBuckets c D012.classSpecificChoice.id sameTarget
+    (buckets.filter mixedClasses).mapM fun bucket => do
+      let keep ← c.confirmedTiterIds bucket
+      checkedIgTiterChoice bucket cross keep
+  return groups.flatten
+
+/-- イの採用IDが一つのとき、同一ウイルス群からの採用を区分別制約へ射影する。 -/
+theorem viral_ig_projection (p : D012.Context) (g : D012.Combined)
+    (combined : p.combined = some g) (valid : g.Valid p.performance)
+    (item : p.performance.item = .local .classSpecificTiter)
+    (target : g.viralTarget p.performance.id = p.target)
+    (antibody : g.antibodyClass p.performance.id = p.antibodyClass)
+    (identified : ∀ q ∈ g.members, q.item = .local .classSpecificTiter →
+      (g.viralTarget q.id).isSome = true ∧
+        (g.antibodyClass q.id = some .igg ∨ g.antibodyClass q.id = some .igm))
+    (bucket : List D012.Context) (cross : List GroupChoice) (keep : List Nat)
+    (choice : GroupChoice) (checked : checkedIgTiterChoice bucket cross keep = some choice)
+    (kept : p.performance.id ∈ choice.selected) (selected : g.selected = some keep) :
+    D012.classSpecificChoice.holds p () := by
+  unfold checkedIgTiterChoice at checked
+  split at checked
+  · rename_i accepted
+    obtain rfl := Option.some.inj checked.symm
+    have retainedId : p.performance.id ∈ keep := kept
+    have length : keep.length = 1 := by
+      cases keep with
+      | nil => simp at retainedId
+      | cons id rest => simpa using accepted
+    clear kept
+    change _ → _
+    intro _
+    refine ⟨g, combined, valid, target, antibody, identified, fun _ _ => ?_⟩
+    have singleton : keep = [p.performance.id] := by
+      obtain ⟨id, rfl⟩ := List.length_eq_one_iff.mp length
+      simp at retainedId
+      simp [retainedId]
+    subst keep
+    refine ⟨_, selected, ?_⟩
+    have included : p.performance ∈ g.members.filter (fun q =>
+        q.item == .local .classSpecificTiter && g.viralTarget q.id == p.target) := by
+      simp [valid.1, item, target]
+    have found : (g.members.filter (fun q =>
+        q.item == .local .classSpecificTiter && g.viralTarget q.id == p.target)).any
+          (fun q => q.id == p.performance.id) = true :=
+      List.any_eq_true.mpr ⟨p.performance, included, by simp⟩
+    simpa only [List.filter_cons, found, Bool.true_eq, ↓reduceIte, List.filter_nil] using
+      (show [p.performance.id].Nodup ∧ [p.performance.id].length = 1 ∧
+        p.performance.id ∈ [p.performance.id] by simp)
+  · contradiction
+
+private def Input.viralChoices (c : Input) : Option (List GroupChoice) := do
+  let rows := c.rows.filterMap Item.titerContext
+  let cross ← c.viralCrossChoices rows
+  let classes ← c.viralIgChoices rows cross
+  return cross ++ classes
+
+/-- 登録群・抗体価の確認済み採否と、D007(9)が指定する採否を日次の選択に合流させる。 -/
 def Input.directedChoices (c : Input) : Option (List GroupChoice) := do
   let registered ← c.registeredChoices
   let ketones ← c.ketoneChoices
-  return registered ++ ketones
+  let titers ← c.viralChoices
+  return registered ++ ketones ++ titers
 
 theorem ketone_priority_iff (choice : BloodChemistryFurther.Choice) :
     BloodChemistryFurther.Pair.ketones.rule.holds true choice ↔ choice = .second := by
@@ -1553,15 +1721,6 @@ private def Input.coagulationContext (c : Input) (choices : List GroupChoice)
 private def Input.extraBundlePoints (c : Input) (choices : List GroupChoice) :
     Option (List Nat) := do
   let rows := c.rows.filter (·.item.extraBundle)
-  let viral := rows.any fun p => match p.item with
-    | .viralTiter _ => true
-    | _ => false
-  let classTargets := rows.filterMap fun p => match p.item with
-    | .classTiter target _ => some target
-    | _ => none
-  -- 通知(38)イ・ウの併測範囲が問題となる場合は保留する。
-  if (viral && !classTargets.isEmpty) ||
-      classTargets.length != classTargets.eraseDups.length then none else
   let keys ← rows.mapM Input.assignment
   let kept := rows.filter fun p => retained choices p.id
   let points ← keys.eraseDups.mapM fun key => do
@@ -1655,7 +1814,9 @@ private def Input.extraBundlePoints (c : Input) (choices : List GroupChoice) :
             some (test, t)
           | _ => none
         let draw ← classSpecimen { anchor with item := .local .classSpecificTiter } rows
-        return [SpecimenTests.groupedBase .classSpecificViralAntibodies draw.targetCount 200]
+        let targets := draw.measurements.map Prod.snd
+        if targets.eraseDups != targets then none
+        else some [SpecimenTests.groupedBase .classSpecificViralAntibodies draw.targetCount 200]
       | .autoantibody _ =>
         let typed := members.filterMap fun p => match p.item with
           | .autoantibody i => some ({ p with item := i } : Performance D014.Item)
@@ -2044,7 +2205,7 @@ theorem scope_satisfies_registered (c : Input) (selected : Option (List Nat))
     (scope : c.Scope selected)
     (enough : ¬ (c.registrationRows.map Performance.item).eraseDups.length < 2)
     {entry : SpecimenSelectionInventory.Entry}
-    (registered : entry ∈ SpecimenSelectionInventory.inventory.filter (·.dayRegistration.isSome))
+    (registered : entry ∈ genericRegistrations)
     {groups : List SpecimenSelectionGeneration.Instance}
     (generated : c.generateRegistered entry = some groups)
     {group : SpecimenSelectionGeneration.Instance} (member : group ∈ groups) :
@@ -2056,10 +2217,11 @@ theorem scope_satisfies_registered (c : Input) (selected : Option (List Nat))
   obtain ⟨registeredChoices, checked, rest⟩ := Option.bind_eq_some_iff.mp hd
   obtain ⟨choice, included, projected⟩ :=
     registered_choice_included c checked enough registered generated member
-  obtain ⟨ketones, _, appended⟩ := Option.bind_eq_some_iff.mp rest
+  obtain ⟨ketones, _, rest⟩ := Option.bind_eq_some_iff.mp rest
+  obtain ⟨titers, _, appended⟩ := Option.bind_eq_some_iff.mp rest
   have inDirected : choice ∈ directed := by
     rw [← Option.some.inj appended]
-    exact List.mem_append.mpr (Or.inl included)
+    exact List.mem_append.mpr (Or.inl (List.mem_append.mpr (Or.inl included)))
   have inChoices : choice ∈ choices := by rw [eq]; simp [inDirected]
   exact ⟨choices, resolved, registered_choice_sound c entry.source group choice projected _
     (satisfies choice.rule (List.mem_map.mpr ⟨choice, inChoices, rfl⟩)).2⟩
@@ -2811,8 +2973,7 @@ example : (markerDay.withoutAdditions none).map Breakdown.execution = some [410,
 example : total markerDay none = some 784 := by decide
 
 private def viralTiterDay (rows : List (Performance Item)) : Input :=
-  { (confirmInactive base ["notice/D012/paragraph/38/i", "notice/D012/paragraph/38/u",
-      "notice/D023/paragraph/2/a", "notice/D023/paragraph/5/a"]) with rows }
+  { (confirmInactive base ["notice/D023/paragraph/2/a", "notice/D023/paragraph/5/a"]) with rows }
 
 private def immunologyDay : Input :=
   let rows : List (Performance Item) :=
@@ -3113,6 +3274,20 @@ example :
 
 
 /-! 工程3a-4oの合成入力。各日の履歴・区分別適格性・採否を固定する。 -/
+
+private def mixedTiterDay : Input :=
+  { (viralTiterDay
+      [{ id := 1, site, item := .viralTiter .rubella, specimen := some 1 },
+       { id := 2, site, item := .classTiter .measles .igg, specimen := some 2 }]) with
+    selectionReading := fun _ => some .specimen }
+
+private def cotestedTiterDay : Input :=
+  { (viralTiterDay
+      [{ id := 1, site, item := .viralTiter .rubella, specimen := some 1 },
+       { id := 2, site, item := .classTiter .rubella .igg, specimen := some 1 },
+       { id := 3, site, item := .classTiter .rubella .igm, specimen := some 1 }]) with
+    selectionReading := fun _ => some .specimen
+    selectionKeep := fun id => some (id == 2) }
 
 private def classTiterDay : Input :=
   viralTiterDay [{ id := 1, site, item := .classTiter .rubella .igg, specimen := some 1 }]
@@ -3850,6 +4025,17 @@ local macro "synthetic_scope" : tactic =>
 
 private theorem rawDifferential_scope : (rawDifferential 1).Scope (some [1]) := by synthetic_scope
 
+private theorem mixedTiterDay_scope : mixedTiterDay.Scope none := by synthetic_scope
+
+private theorem cotestedTiterDay_scope : cotestedTiterDay.Scope none := by synthetic_scope
+
+example : breakdownSummary mixedTiterDay none = some ([79, 200], 144, [], 423) := by decide
+
+example : breakdownSummary cotestedTiterDay none = some ([200], 144, [], 344) := by decide
+
+example : breakdownSummary { cotestedTiterDay with selectionKeep := fun id => some (id == 1) }
+    none = some ([79], 144, [], 223) := by decide
+
 private theorem classTiterDay_scope : classTiterDay.Scope none := by
   synthetic_scope
 
@@ -3920,6 +4106,8 @@ private def coverageDays : List SyntheticDay :=
    ⟨immunologyDay, none, immunology_day_scope⟩,
    ⟨organismDay, none, organism_day_scope⟩,
    ⟨classTiterDay, none, classTiterDay_scope⟩,
+   ⟨mixedTiterDay, none, mixedTiterDay_scope⟩,
+   ⟨cotestedTiterDay, none, cotestedTiterDay_scope⟩,
    ⟨panelDay, none, panelDay_scope⟩,
    ⟨granulocyteDay, none, granulocyteDay_scope⟩,
    ⟨geneticBundleDay, none, geneticBundleDay_scope⟩,
@@ -3999,11 +4187,13 @@ theorem bundle_inventory_has_witnesses :
 example : tissueGroup.simple.length = 1 ∧ tissueGroup.complex.length = 1 ∧
     (geneticBundleDay.geneticAssessments.map (List.map Individual.points)) = some [5820] := by decide
 
--- 現行の日次評価はD012項11と項46の併存を保留する。
 example :
-    let classRows := classTiterDay.rows.map (fun row => { row with id := 5 })
-    let both := { immunologyDay with rows := immunologyDay.rows ++ classRows }
-    (both.extraBundlePoints []).isNone ∧ (both.prepare none).isNone := by decide
+    let both := { mixedTiterDay with selectionReading := fun _ => none }
+    (both.prepare none).isNone := by decide
+
+example :
+    let both := { cotestedTiterDay with selectionKeep := fun _ => none }
+    (both.prepare none).isNone := by decide
 
 end
 

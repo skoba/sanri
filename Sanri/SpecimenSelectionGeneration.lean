@@ -41,6 +41,7 @@ def direction (g : Entry) : Option Direction :=
 /-- 項目対の索引だけで発動を決められると確認した部分を選ぶ。
 それ以外の群は区分別の追加条件・射影の確認を要する。 -/
 def mode (g : Entry) : Except Pending (Nat × Nat × Direction) := do
+  if g.dayRegistration == some .viralAntibody then throw .excludedFromRegistration
   if g.members.isEmpty then throw .emptyMembers
   if g.members.any (fun key => ["N002", "N004", "N005", "N005-2", "D313", "D419"].contains key.1) then throw .externalMember
   if g.outsideReason.isSome then throw .excludedFromRegistration
@@ -122,7 +123,7 @@ def generate (g : Entry) (rows : List Row) (read : String → Option Reading)
 /-- 異なる二種類以上と、条項が指定する起点がそろう場合だけ候補を作る。医学的適用条件は条項と実施IDの組に対して確認する。 -/
 def generateRegistered (g : Entry) (rows : List Row) (read : String → Option Reading)
     (condition : String → List Nat → Option Bool) : Except Pending (List Instance) := do
-  if g.dayRegistration.isNone then throw .excludedFromRegistration
+  if g.dayRegistration.isNone || g.dayRegistration == some .viralAntibody then throw .excludedFromRegistration
   let relevant := members g rows
   let keys := (relevant.map Performance.item).eraseDups
   if keys.length < 2 || !(g.dayAnchor.all keys.contains) then return []

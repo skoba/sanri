@@ -1481,8 +1481,8 @@ def check_choice_inventory():
             "型付き選択群内の項目が重複")
     status = dict(projection["generic_generation"])
     require(set(status) == set(actual) | set(outside), "選択群の判定の集合が不一致")
-    require(all(kind in ("generated_checked_shape", "generated_conditional") or kind.startswith("outside/")
-                for kind in status.values()),
+    accepted = {"generated_checked_shape", "generated_conditional", "typed_viral_antibody"}
+    require(all(kind in accepted or kind.startswith("outside/") for kind in status.values()),
             "選択群に未判定の状態が残る")
     require(projection["registered_boundaries"], "適用条件又は起点項目の境界の生成結果が不一致")
     for component in projection["component_witnesses"]:

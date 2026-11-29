@@ -500,6 +500,300 @@ theorem assessDay_perm_of_repeated_frame {xs ys : List Context} {assessments : L
       have length : left.length = right.length := by simpa using perm.length_eq
       simpa [mappedLeft, mappedRight, length] using ok
 
+private def seenFrame (charged : List Context) (c : Context) : Bool :=
+  charged.any (fun a => sameLimitedFrame a c)
+
+private def dayAssessment (seen : Bool) (c : Context) : Option Assessment :=
+  (assess c).map fun result =>
+    if seen && result.notSeparate.isNone then repeatAssessment c else result
+
+private theorem daily_not_series (i : Item) (hd : isDaily i = true) : isSeries i = false := by
+  cases i <;> first | decide | contradiction
+
+private theorem day_assessment_eq (charged : List Context) (c : Context) :
+    assess { c with
+      dailyAlreadyClaimed := c.dailyAlreadyClaimed || charged.any (fun x => decide (x.item = c.item))
+      seriesAlreadyClaimed := c.seriesAlreadyClaimed || charged.any (fun x =>
+        decide (x.item = c.item ∧ x.seriesId = c.seriesId)) } =
+      dayAssessment (seenFrame charged c) c := by
+  cases h : seenFrame charged c with
+  | false =>
+    have separate := List.any_eq_false.mp h
+    rw [assess_with_unrelated_charges charged c (fun x hx => Bool.eq_false_iff.mpr (separate x hx))]
+    simp [dayAssessment]
+  | true =>
+    obtain ⟨a, ha, frame⟩ := List.any_eq_true.mp h
+    have item : a.item = c.item := by
+      by_cases eq : a.item = c.item
+      · exact eq
+      · simp [sameLimitedFrame, eq] at frame
+    have dailyAny : charged.any (fun x => decide (x.item = c.item)) = true :=
+      List.any_eq_true.mpr ⟨a, ha, by simp [item]⟩
+    have eval (daily series : Bool)
+        (hd : isDaily c.item = true → daily = true)
+        (hs : isSeries c.item = true → series = true)
+        (limited : isDaily c.item = true ∨ isSeries c.item = true) :
+        assess { c with dailyAlreadyClaimed := c.dailyAlreadyClaimed || daily
+                        seriesAlreadyClaimed := c.seriesAlreadyClaimed || series } =
+          dayAssessment true c := by
+      have elig : c.insuranceMedicalInstitution = true → c.performed = true →
+          eligible c = true := by
+        intro ins perf
+        generalize hitem : c.item = i at limited
+        cases i <;> simp [isDaily, isD400, isSeries] at limited <;>
+          simp [eligible, hitem, ins, perf]
+      cases hi : c.insuranceMedicalInstitution <;> cases hp : c.performed <;>
+        try solve | simp [assess, dayAssessment, hi, hp]
+      have he := elig hi hp
+      cases h1 : c.duringSurgery <;> cases h2 : c.commonProcedureClaimedSameDay <;>
+        cases h3 : (isD400 c.item && c.inpatient) <;>
+        cases h4 : ((isD400 c.item || decide (c.item = .arterialBlood)) && c.bloodCircuitSampling) <;>
+        try solve | simp [assess, dayAssessment, notSeparateReason, hi, hp, h1, h2, h3, h4]
+      rcases limited with dailyItem | seriesItem
+      · have ns := daily_not_series c.item dailyItem
+        have d := hd dailyItem
+        cases h5 : c.dailyAlreadyClaimed <;>
+          simp [assess, dayAssessment, notSeparateReason, repeatAssessment, hi, hp,
+            h1, h2, h3, h4, h5, dailyItem, ns, d, he]
+      · have nd : isDaily c.item = false := by
+          cases e : isDaily c.item
+          · rfl
+          · simp [daily_not_series _ e] at seriesItem
+        have s := hs seriesItem
+        cases h5 : c.seriesAlreadyClaimed <;>
+          simp [assess, dayAssessment, notSeparateReason, repeatAssessment, hi, hp,
+            h1, h2, h3, h4, h5, nd, seriesItem, s, he]
+    apply eval _ _ (fun _ => dailyAny)
+    · intro hs
+      have nd : isDaily c.item = false := by
+        cases e : isDaily c.item
+        · rfl
+        · simp [daily_not_series _ e] at hs
+      have series : a.seriesId = c.seriesId := by simpa [sameLimitedFrame, item, nd, hs] using frame
+      exact List.any_eq_true.mpr ⟨a, ha, by simp [item, series]⟩
+    · cases hd : isDaily c.item
+      · simp [sameLimitedFrame, item, hd] at frame
+        exact Or.inr frame.1
+      · exact Or.inl rfl
+
+private theorem frame_symm (a b : Context) : sameLimitedFrame a b = sameLimitedFrame b a := by
+  by_cases item : a.item = b.item
+  · by_cases series : a.seriesId = b.seriesId
+    · simp [sameLimitedFrame, item, series]
+    · simp only [sameLimitedFrame, item, BEq.rfl, Bool.true_and,
+        show (a.seriesId == b.seriesId) = false from by simpa using series,
+        show (b.seriesId == a.seriesId) = false from by simpa using Ne.symm series]
+  · simp only [sameLimitedFrame,
+      show (a.item == b.item) = false from by simpa using item,
+      show (b.item == a.item) = false from by simpa using Ne.symm item, Bool.false_and]
+
+private theorem frame_eq (a b : Context) (h : sameLimitedFrame a b = true) :
+    (fun x => sameLimitedFrame a x) = (fun x => sameLimitedFrame b x) ∧
+      repeatAssessment a = repeatAssessment b := by
+  have item : a.item = b.item := by
+    by_cases eq : a.item = b.item
+    · exact eq
+    · simp [sameLimitedFrame, eq] at h
+  refine ⟨funext fun x => ?_, by simp [repeatAssessment, item]⟩
+  by_cases daily : isDaily b.item = true
+  · simp [sameLimitedFrame, item, daily]
+  · have series : isSeries b.item = true ∧ a.seriesId = b.seriesId := by
+      simpa [sameLimitedFrame, item, daily] using h
+    simp [sameLimitedFrame, item, series.2]
+
+private def advance (seen : Context → Bool) (c : Context) (result : Assessment) : Context → Bool :=
+  fun x => seen x || (result.notSeparate.isNone && sameLimitedFrame c x)
+
+private def dayAssessments (seen : Context → Bool) : List Context → Option (List Assessment)
+  | [] => some []
+  | c :: cs => do
+    let solo ← assess c
+    let rest ← dayAssessments (advance seen c solo) cs
+    return (if seen c && solo.notSeparate.isNone then repeatAssessment c else solo) :: rest
+
+private theorem day_fold_projection (rows charged : List Context) (entries : List Assessment) :
+    (rows.foldlM dayStep (charged, entries)).map Prod.snd =
+      (dayAssessments (seenFrame charged) rows).map (entries ++ ·) := by
+  induction rows generalizing charged entries with
+  | nil => simp [dayAssessments]
+  | cons c rest ih =>
+    let updated := { c with
+      dailyAlreadyClaimed := c.dailyAlreadyClaimed || charged.any (fun x => decide (x.item = c.item))
+      seriesAlreadyClaimed := c.seriesAlreadyClaimed || charged.any
+        (fun x => decide (x.item = c.item ∧ x.seriesId = c.seriesId)) }
+    have effective : assess updated = dayAssessment (seenFrame charged c) c :=
+      day_assessment_eq charged c
+    rw [List.foldlM_cons]
+    change ((do
+      let a ← (do
+        let r ← assess updated
+        some (if r.notSeparate.isNone then charged ++ [updated] else charged, entries ++ [r]))
+      rest.foldlM dayStep a) : Option _).map Prod.snd = _
+    rw [effective]
+    unfold dayAssessment
+    cases hc : assess c with
+    | none => simp [dayAssessments, hc]
+    | some solo =>
+      let emitted := if seenFrame charged c && solo.notSeparate.isNone then repeatAssessment c else solo
+      let charged' := if emitted.notSeparate.isNone then charged ++ [updated] else charged
+      change (rest.foldlM dayStep (charged', entries ++ [emitted])).map Prod.snd =
+        (dayAssessments (seenFrame charged) (c :: rest)).map (entries ++ ·)
+      rw [ih]
+      have next : seenFrame charged' = advance (seenFrame charged) c solo := by
+        funext x
+        by_cases billable : solo.notSeparate.isNone = true
+        · cases seen : seenFrame charged c with
+          | false =>
+            have eq : emitted = solo := by simp [emitted, seen]
+            have nextCharged : charged' = charged ++ [updated] := by simp [charged', eq, billable]
+            rw [nextCharged]
+            simp [advance, seenFrame, billable, List.any_append, updated,
+              sameLimitedFrame_flags]
+          | true =>
+            have covered : sameLimitedFrame c x = true → seenFrame charged x = true := by
+              intro hx
+              obtain ⟨prior, hp, hf⟩ := List.any_eq_true.mp seen
+              exact List.any_eq_true.mpr ⟨prior, hp, congrFun (frame_eq prior c hf).1 x |>.trans hx⟩
+            cases frame : sameLimitedFrame c x <;>
+              simp [charged', emitted, seen, billable, advance, repeatAssessment, frame, covered]
+        · have hn : solo.notSeparate.isNone = false := Bool.eq_false_iff.mpr billable
+          simp [charged', emitted, hn, advance]
+      rw [next]
+      cases ht : dayAssessments (advance (seenFrame charged) c solo) rest <;>
+        simp [dayAssessments, hc, ht, emitted, List.append_assoc]
+
+private def respectsFrames (seen : Context → Bool) : Prop :=
+  ∀ a b, sameLimitedFrame a b = true → seen a = seen b
+
+private theorem advance_respects (seen : Context → Bool) (h : respectsFrames seen)
+    (c : Context) (r : Assessment) : respectsFrames (advance seen c r) := by
+  intro a b frame
+  have eq := congrFun (frame_eq a b frame).1 c
+  rw [frame_symm a c, frame_symm b c] at eq
+  simp [advance, h a b frame, eq]
+
+private theorem advance_comm (seen : Context → Bool) (a b : Context) (x y : Assessment) :
+    advance (advance seen a x) b y = advance (advance seen b y) a x := by
+  funext c
+  simp only [advance]
+  rw [Bool.or_assoc, Bool.or_assoc, Bool.or_comm (x.notSeparate.isNone && sameLimitedFrame a c)]
+
+private def compatibleCharges (rows : List Context) : Prop :=
+  ∀ a ∈ rows, ∀ b ∈ rows, conflictingCharge a b = false
+
+private theorem dayAssessments_perm {xs ys : List Context} (p : xs.Perm ys)
+    (compatible : compatibleCharges xs) (seen : Context → Bool) (hseen : respectsFrames seen)
+    {out : List Assessment} (ok : dayAssessments seen xs = some out) :
+    ∃ other, dayAssessments seen ys = some other ∧ out.Perm other := by
+  induction p generalizing seen out with
+  | nil => exact ⟨out, ok, .refl _⟩
+  | @cons a xs ys _ ih =>
+    cases hx : assess a with
+    | none => simp [dayAssessments, hx] at ok
+    | some x =>
+      cases ht : dayAssessments (advance seen a x) xs with
+      | none => simp [dayAssessments, hx, ht] at ok
+      | some tail =>
+        let emitted := if seen a && x.notSeparate.isNone then repeatAssessment a else x
+        have eq : emitted :: tail = out := by simpa [dayAssessments, hx, ht, emitted] using ok
+        subst out
+        have comp : compatibleCharges xs := fun a ha b hb =>
+          compatible a (by simp [ha]) b (by simp [hb])
+        obtain ⟨other, result, perm⟩ := ih comp _ (advance_respects seen hseen a x) ht
+        exact ⟨emitted :: other, by simp [dayAssessments, hx, result, emitted], perm.cons _⟩
+  | swap a b tail =>
+    cases ha : assess a with
+    | none =>
+      cases hb : assess b <;> simp [dayAssessments, ha, hb] at ok
+    | some x =>
+      cases hb : assess b with
+      | none => simp [dayAssessments, ha, hb] at ok
+      | some y =>
+        rw [show dayAssessments seen (b :: a :: tail) = _ from rfl] at ok
+        cases ht : dayAssessments (advance (advance seen b y) a x) tail with
+        | none => simp [dayAssessments, ha, hb, ht] at ok
+        | some rest =>
+          have ht' : dayAssessments (advance (advance seen a x) b y) tail = some rest := by
+            rwa [advance_comm]
+          simp only [dayAssessments, ha, hb, ht, bind, Option.bind] at ok
+          simp only [dayAssessments, ha, hb, ht', bind, Option.bind]
+          refine ⟨_, rfl, ?_⟩
+          rw [← Option.some.inj ok]
+          have hf := frame_symm a b
+          cases frame : sameLimitedFrame a b
+          · have rev : sameLimitedFrame b a = false := hf.symm.trans frame
+            simpa [advance, frame, rev] using
+              (List.Perm.swap
+                (if seen a && x.notSeparate.isNone then repeatAssessment a else x)
+                (if seen b && y.notSeparate.isNone then repeatAssessment b else y) rest)
+          · have rev : sameLimitedFrame b a = true := hf.symm.trans frame
+            cases bx : x.notSeparate.isNone <;> cases by' : y.notSeparate.isNone
+            · simp [advance, bx, by', List.Perm.swap]
+            · simpa [advance, bx, by'] using
+                (List.Perm.swap x (if seen b then repeatAssessment b else y) rest)
+            · simpa [advance, bx, by'] using
+                (List.Perm.swap (if seen a then repeatAssessment a else x) y rest)
+            · have charge := compatible a (by simp) b (by simp)
+              have eq : x = y := by simpa [conflictingCharge, frame, ha, hb, bx, by'] using charge
+              have repeatEq := (frame_eq a b frame).2
+              have seenEq := hseen a b frame
+              simp [advance, frame, rev, by', eq, repeatEq, seenEq]
+  | trans p q ih₁ ih₂ =>
+    obtain ⟨mid, result, hmid⟩ := ih₁ compatible seen hseen ok
+    have comp : compatibleCharges _ := fun a ha b hb =>
+      compatible a (p.mem_iff.mpr ha) b (p.mem_iff.mpr hb)
+    obtain ⟨other, result', hout⟩ := ih₂ comp seen hseen result
+    exact ⟨other, result', hmid.trans hout⟩
+
+/-- 成功する採取日では、並べ替えても内訳の多重集合が等しい。 -/
+theorem assessDay_perm {xs ys : List Context} {out : List Assessment}
+    (p : xs.Perm ys) (ok : assessDay xs = some out) :
+    ∃ other, assessDay ys = some other ∧ out.Perm other := by
+  have mixed : mixedD400 xs = false := by
+    cases h : mixedD400 xs <;> simp_all [assessDay]
+  have conflict : conflictingLimitedCharges xs = false := by
+    cases h : conflictingLimitedCharges xs <;> simp_all [assessDay]
+  have comp : compatibleCharges xs := by
+    intro a ha b hb
+    exact Bool.eq_false_iff.mpr (List.any_eq_false.mp
+      (Bool.eq_false_iff.mpr (List.any_eq_false.mp conflict a ha)) b hb)
+  have eval (rows : List Context) (m : mixedD400 rows = false)
+      (c : conflictingLimitedCharges rows = false) :
+      assessDay rows = dayAssessments (fun _ => false) rows := by
+    have proj := day_fold_projection rows [] []
+    have empty : seenFrame [] = fun _ => false := rfl
+    rw [empty] at proj
+    cases hf : rows.foldlM dayStep ([], []) <;>
+      cases ht : dayAssessments (fun _ => false) rows <;>
+      simp_all [assessDay]
+  rw [eval xs mixed conflict] at ok
+  rw [eval ys ((mixedD400_perm p).symm.trans mixed)
+    ((conflictingLimitedCharges_perm p).symm.trans conflict)]
+  exact dayAssessments_perm p comp _ (fun _ _ _ => rfl) ok
+
+/-- 採取の内訳の多重集合が等しいので、合計点も等しい。 -/
+theorem assessDay_total_perm {xs ys : List Context} (p : xs.Perm ys) :
+    (assessDay xs).map (fun rows => (rows.map Assessment.total).sum) =
+      (assessDay ys).map (fun rows => (rows.map Assessment.total).sum) := by
+  cases hx : assessDay xs with
+  | none =>
+    cases hy : assessDay ys with
+    | none => rfl
+    | some other =>
+      obtain ⟨_, eq, _⟩ := assessDay_perm p.symm hy
+      simp [hx] at eq
+  | some out =>
+    obtain ⟨other, eq, perm⟩ := assessDay_perm p hx
+    simp only [eq, Option.map_some, Option.some.injEq]
+    have sums : ∀ {a b : List Nat}, a.Perm b → a.sum = b.sum := by
+      intro a b h
+      induction h with
+      | nil => rfl
+      | cons _ _ ih => simp [ih]
+      | swap => simp [Nat.add_left_comm]
+      | trans _ _ ih₁ ih₂ => exact ih₁.trans ih₂
+    exact sums (perm.map Assessment.total)
+
 /-- 検査通則の第４節に引き渡す。別算定しない採取を種類数に含めない。
 Ｅ４００のフィルムは第４節の置換対象に混ぜず、呼出元で別に合算する。 -/
 def Assessment.toCollection (a : Assessment) (kind : Nat) : Option Examinations.TestCharge :=

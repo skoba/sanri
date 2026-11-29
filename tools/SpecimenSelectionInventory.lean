@@ -16,7 +16,9 @@ private def statusName : GenerationStatus → String
   | .pending => "pending"
 
 private def genericStatus (g : Entry) : String :=
-  if let some reason := g.outsideReason then "outside/" ++ reprStr reason else
+  if let some reason := g.outsideReason then "outside/" ++ reprStr reason
+  else if g.dayRegistration == some .viralAntibody then "typed_viral_antibody"
+  else
   match mode g with
   | .ok _ =>
     let keys := SpecimenRawDay.checkedSelectionKeys ++ SpecimenRawDay.registeredSelectionKeys
@@ -29,6 +31,7 @@ private def genericStatus (g : Entry) : String :=
 private def dayStatus (g : Entry) : GenerationStatus :=
   match g.dayRegistration with
   | some .conditional => .confirmed
+  | some .viralAntibody => .reading
   | some .identified => if g.unit == .unresolved then .reading else .raw
   | none => g.generation
 
@@ -57,7 +60,8 @@ private def registeredBoundaries : Bool :=
 /-- 登録部分の構成ごとに、同じ実施単位での上限の解を照合する合成入力。 -/
 private def componentWitness (is : List Nat) : Json := Id.run do
   let entries := is.filterMap (inventory[·]?)
-  let registered := entries.filter (·.dayRegistration.isSome)
+  let registered := entries.filter (fun g =>
+    g.dayRegistration.isSome && g.dayRegistration != some .viralAntibody)
   let keys := (entries.flatMap Entry.members).eraseDups
   let rows := syntheticRows keys
   let results := registered.map fun entry =>
