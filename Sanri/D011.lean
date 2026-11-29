@@ -137,6 +137,16 @@ def eligibilityRules :=
 
 def Eligible (c : Context) : Prop := Satisfies eligibilityRules c ()
 
+theorem otherRh_eligible (c : Context) (members : List (Performance Nat))
+    (other : c.performance.item = .otherRh) (nonempty : members ≠ [])
+    (same : ∀ f ∈ members, c.performance.sameSpecimen
+      { id := f.id, site := f.site, item := c.performance.item, specimen := f.specimen } = some true) :
+    Eligible { c with rhFactors := some members } := by
+  simp [Eligible, eligibilityRules, satisfies_cons, satisfies_nil,
+    surgeryRule, rhSpecimenRule, irregularRule, plateletIgGRule, pf4Paragraph, pf4Indication,
+    pf4Method, pf4Choice, Item.isPf4, condition, other, nonempty]
+  simpa [other] using same
+
 def rules : List (Rule Context Nat) := ledgerItems.map itemRule
 
 theorem rate_iff (c : Context) (p : Nat) :

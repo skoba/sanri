@@ -102,7 +102,7 @@ def AdditionContext.rapidCandidates (c : AdditionContext) (prior : List Nat) : L
   ((c.rapidTests.filter RapidTest.eligible).map RapidTest.item).eraseDups.filter
     (fun item => !prior.contains item)
 
-private theorem deduplicatedItems_nodup (items : List Nat) : items.eraseDups.Nodup := by
+theorem deduplicatedItems_nodup (items : List Nat) : items.eraseDups.Nodup := by
   have loop (remaining seen : List Nat) (distinct : seen.Nodup) :
       (List.eraseDupsBy.loop (· == ·) remaining seen).Nodup := by
     induction remaining generalizing seen with

@@ -78,8 +78,10 @@ import Sanri.D419Intraocular
 import Sanri.SpecimenOutpatientDay
 import Sanri.SpecimenCrossDivision
 import Sanri.SpecimenSelectionInventory
+import Sanri.SpecimenSelectionLegacy
 import Sanri.SpecimenSelectionGeneration
 import Sanri.SpecimenOverlapScenarios
+import Sanri.SpecimenRapidDesignation
 import Sanri.SpecimenRawIndividual
 import Sanri.SpecimenRawDay
 import Sanri.SpecimenExaminationGeneral

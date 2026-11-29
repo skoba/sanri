@@ -1,4 +1,4 @@
-import Sanri.SpecimenJudgmentRouting
+import Sanri.SpecimenRapidDesignation
 import Sanri.D023References
 import Sanri.SpecimenSelectionInventory
 
@@ -297,7 +297,8 @@ def d017 (c : D017.Context) (base extra : Nat)
     (_eligible : D017.InScope c) (rate : Satisfies D017.resultRules c (some (base, extra))) : Individual :=
   { fromRule c.performance (D017.judgmentTest c.performance.item) c
       D017.resultRules (some (base, extra)) (fun _ => base + extra) rate with
-    selectionKey := some ("D017", microscopyKey c.performance.item) }
+    selectionKey := some ("D017", microscopyKey c.performance.item)
+    rapidListed := some (SpecimenRapidDesignation.microscopy c.performance.item) }
 
 def d018 (c : D018.Context)
     (_eligible : D018.InScope c) : Individual :=
@@ -388,7 +389,33 @@ def d001 (c : D001.Context) (p : Nat) (_eligible : D001.Eligible c)
     selectionKey := (urineSelectionKey c.performance.item).map ("D001", ·) }
 
 def d003 (c : D003.Context) (p : Nat) (rate : Satisfies D003.rules c p) : Individual :=
-  fromRule c.performance (D003.judgmentTest c) c D003.rules p id rate
+  { fromRule c.performance (D003.judgmentTest c) c D003.rules p id rate with
+    rapidListed := SpecimenRapidDesignation.fecal c.performance.item }
+
+/-- D007項17のCKアイソザイムと区別した判断料振分け用の識別。 -/
+def glycatedAlbuminTest : SpecimenJudgment.Test :=
+  { (D007.Item.judgmentTest ⟨.glycemic, .glycatedAlbumin⟩) with variant := 1 }
+
+/-- 月内の主検査として確認済みのグリコアルブミン一件を個別評価に渡す。
+例外の追加検査を含む算定案はこの構成子の対象外。 -/
+def glycatedAlbumin (row : Performance GlycemicTests.AlbuminMethod)
+    (month : GlycemicTests.Month) (selection : GlycemicTests.Selection)
+    (selected : GlycemicTests.Selected (some month) selection
+      ⟨row.id, .glycatedAlbumin (some row.item)⟩ none) : Individual :=
+  let item := GlycemicTests.Item.glycatedAlbumin (some row.item)
+  { fromRule row glycatedAlbuminTest (some month, selection) [GlycemicTests.pointsRule] item.points id
+      (by simp only [satisfies_cons, satisfies_nil, and_true];
+          exact ⟨⟨row.id, item⟩, none, selected, rfl⟩) with
+    selectionKey := some ("D007", "glycatedAlbumin")
+    rapidListed := some (SpecimenRapidDesignation.glycemic item) }
+
+example (row : Performance GlycemicTests.AlbuminMethod)
+    (month : GlycemicTests.Month) (selection : GlycemicTests.Selection)
+    (selected : GlycemicTests.Selected (some month) selection
+      ⟨row.id, .glycatedAlbumin (some row.item)⟩ none) :
+    (glycatedAlbumin row month selection selected).rapidListed = some true ∧
+      (glycatedAlbumin row month selection selected).points = 55 :=
+  ⟨rfl, rfl⟩
 
 def d004 (c : D004.Context) (row : Performance D004.Item)
     (_item : row.item = c.item) (category : SpecimenJudgment.Category) (p : Nat)
@@ -403,20 +430,23 @@ def d004_3 (c : D004Methylation.Context) (row : Performance Unit)
 
 def d006 (c : D006.Context) (_eligible : D006.Eligible c)
     (addition : Nat) (rate : Satisfies D006.addOnRules c addition) : Individual :=
-  fromRule c.performance (D006.judgmentTest c.item) c D006.addOnRules
-    addition (c.item.points + ·) rate
+  { fromRule c.performance (D006.judgmentTest c.item) c D006.addOnRules
+      addition (c.item.points + ·) rate with
+    rapidListed := some (SpecimenRapidDesignation.coagulation.contains c.item) }
 
 def d008 (c : D008.Context) (_eligible : D008.Eligible c) : Individual :=
   { fromRule c.performance (D008.judgmentTest c.performance.item) c.performance.item
       D008.individualRules c.performance.item.points id ((D008.individual_iff _ _).mpr rfl) with
-    selectionKey := (endocrineSelectionKey c.performance.item).map ("D008", ·) }
+    selectionKey := (endocrineSelectionKey c.performance.item).map ("D008", ·)
+    rapidListed := some (SpecimenRapidDesignation.endocrine.contains c.performance.item) }
 
 def d009 (c : D009.Context) (_eligible : D009.Eligible c) (p : Nat)
     (rate : Satisfies D009.itemRules c.performance.item p) : Individual :=
   { fromRule c.performance (D009.judgmentTest c.performance.item) c.performance.item
       D009.itemRules p id rate with
     selectionKey := if c.route == .d009 then (markerSelectionKey c.performance.item).map ("D009", ·)
-      else none }
+      else none
+    rapidListed := some (SpecimenRapidDesignation.marker.contains c.performance.item) }
 
 def d012 (c : D012.Context) (i : D012.Item) (_item : c.performance.item = .local i)
     (_eligible : D012.Eligible c) : Individual :=
@@ -439,7 +469,7 @@ def d015 (c : D015.Context) (_eligible : D015.Eligible c)
   { fromRule c.performance (D015.judgmentTest c.item specialistWrittenReport)
       c.item D015.rates c.item.points id ((D015.rate_iff _ _).mpr rfl) with
     selectionKey := (proteinSelectionKey c.item).map ("D015", ·)
-    rapidListed := if c.item == .crpQual then none else some (c.item == .crp) }
+    rapidListed := SpecimenRapidDesignation.protein c.item }
 
 theorem d006_4_points (c : D006Genetic.Context) (eligible : D006Genetic.Eligible c) :
     DeterminesAt D006Genetic.rules c ∧

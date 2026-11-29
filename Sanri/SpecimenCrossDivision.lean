@@ -1450,6 +1450,53 @@ private def contextBundleMembers (route : BundleRoute) (anchor : Performance α)
   if sameDay.any (fun c => (bundleKey route (performance c)).isNone) then none else
     return sameDay.filter fun c => bundleKey route (performance c) == some key
 
+private theorem contextBundleMembers_keys {route : BundleRoute} {anchor : Performance α}
+    {performance : C → Performance α} {rows members : List C}
+    (output : contextBundleMembers route anchor performance rows = some members) :
+    ∃ key, bundleKey route anchor = some key ∧
+      ∀ row ∈ members, row ∈ rows ∧ bundleKey route (performance row) = some key := by
+  unfold contextBundleMembers at output
+  cases h : bundleKey route anchor with
+  | none => simp [h] at output
+  | some key =>
+    simp only [h, bind, Option.bind] at output
+    split at output
+    · contradiction
+    · cases output
+      exact ⟨key, rfl, fun _ hr =>
+        let matchRow := List.mem_filter.mp hr
+        ⟨List.mem_filter.mp matchRow.1 |>.1, by simpa using matchRow.2⟩⟩
+
+private theorem bundleKey_group {route : BundleRoute} {a b : Performance α} {key : BundleKey}
+    (aKey : bundleKey route a = some key) (bKey : bundleKey route b = some key)
+    (field : Performance α → Option Nat) (unitField : ∀ p : Performance α,
+      (match route.unit with
+       | .draw => p.draw
+       | .specimen => p.specimen
+       | .day => some 0
+       | .series => p.series
+       | .examination | .collection => none) = field p) :
+    a.sameGroup field b = some true := by
+  have shape (p : Performance α) :
+      bundleKey route p = (field p).map (fun id => ⟨route, p.site, id⟩) := by
+    rw [← unitField p]
+    cases route with
+    | mk division subgroup unit =>
+      cases unit <;> simp [bundleKey]
+      · cases p.draw <;> rfl
+      · cases p.specimen <;> rfl
+      · cases p.series <;> rfl
+  rw [shape] at aKey bKey
+  cases ha : field a <;> cases hb : field b <;> simp_all
+  rename_i x y
+  have same : BundleKey.mk route a.site x = BundleKey.mk route b.site y :=
+    aKey.trans bKey.symm
+  have siteEq := congrArg BundleKey.site same
+  have idEq := congrArg BundleKey.identity same
+  change a.site = b.site at siteEq
+  change x = y at idEq
+  simp [Performance.sameGroup, siteEq, ha, hb, idEq]
+
 /-- Rh因子の種類・件数によらず、一検体について一つの個別評価へ渡す。 -/
 def rhSpecimenInput (c : D011.Context) (rows : List (Performance Nat)) :
     Option D011.Context := do
@@ -1457,6 +1504,27 @@ def rhSpecimenInput (c : D011.Context) (rows : List (Performance Nat)) :
     let members ← contextBundleMembers ⟨11, 3, .specimen⟩
       { c.performance with item := 0 } id rows
     if members.isEmpty then none else some { c with rhFactors := some members }
+
+theorem rhSpecimenInput_eligible (c : D011.Context) (rows : List (Performance Nat))
+    (g : D011.Context) (output : rhSpecimenInput c rows = some g) : D011.Eligible g := by
+  unfold rhSpecimenInput at output
+  split at output
+  · contradiction
+  · rename_i hItem
+    have other : c.performance.item = .otherRh := by simpa using hItem
+    cases h : contextBundleMembers ⟨11, 3, .specimen⟩ { c.performance with item := 0 } id rows with
+    | none => simp [h] at output
+    | some members =>
+      simp only [h, bind, Option.bind] at output
+      split at output
+      · contradiction
+      · rename_i nonempty
+        cases output
+        apply D011.otherRh_eligible c members other (by simpa using nonempty)
+        obtain ⟨key, ha, others⟩ := contextBundleMembers_keys h
+        intro f hf
+        have same := bundleKey_group ha (others f hf).2 Performance.specimen (fun _ => rfl)
+        simpa [Performance.sameSpecimen, Performance.sameGroup] using same
 
 def geneticTumorDraw (anchor : Performance D004Tumor.Item) (cancer : D004Tumor.Cancer)
     (rows : List D004Tumor.Classified) : Option D004Tumor.Group :=
@@ -1632,6 +1700,36 @@ theorem autoantibodyDay_points (g : D014.BundleGroup) (p : Nat) :
 def specificIgeDraw (anchor : Performance D015.Item) (rows : List (Performance D015.Item × Nat)) :
     Option D015.IgeDraw :=
   (contextBundleMembers ⟨15, 13, .draw⟩ anchor Prod.fst rows).map (⟨anchor, ·⟩)
+
+theorem specificIgeDraw_assessed (anchor : Performance D015.Item)
+    (rows : List (Performance D015.Item × Nat)) (g : D015.IgeDraw)
+    (output : specificIgeDraw anchor rows = some g)
+    (included : ∃ antigen, (anchor, antigen) ∈ rows)
+    (distinct : (rows.map Prod.snd).Nodup)
+    (items : ∀ row ∈ rows, row.1.item = .specificIge) : g.Assessed := by
+  obtain ⟨members, hm, eq⟩ := Option.map_eq_some_iff.mp output
+  cases eq
+  obtain ⟨key, ha, others⟩ := contextBundleMembers_keys hm
+  have filtered : members = rows.filter
+      (fun row => row.1.site == anchor.site && bundleKey ⟨15, 13, .draw⟩ row.1 == some key) := by
+    unfold contextBundleMembers at hm
+    simp only [ha, bind, Option.bind] at hm
+    split at hm
+    · contradiction
+    · cases hm
+      rw [List.filter_filter]
+      simp [Bool.and_comm]
+  obtain ⟨antigen, present⟩ := included
+  refine ⟨?_, ?_, ?_⟩
+  · have member : (anchor, antigen) ∈ members := by simp [filtered, ha, present]
+    change members ≠ []
+    intro empty
+    simp [empty] at member
+  · rw [filtered]
+    exact ((List.filter_sublist).map Prod.snd).nodup distinct
+  · intro row member
+    obtain ⟨inRows, sameKey⟩ := others row member
+    exact ⟨items row inRows, bundleKey_group ha sameKey Performance.draw (fun _ => rfl)⟩
 
 theorem specificIgeDraw_points (g : D015.IgeDraw) (p : Nat) :
     Satisfies D015.igeRules g p ↔

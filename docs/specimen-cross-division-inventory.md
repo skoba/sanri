@@ -1244,3 +1244,46 @@ D013の反例は、採用後の区分別群と同じ実施の点数を比較し�
 `Item.rapidListed` と区分別評価で保持した項目識別から、日次で対応できる指定該当性を導出する。加算用の項目同一性IDは実施記録の入力を使う。D003・D015の定性枝、D007のグリコアルブミン、型付きの区分と日次の連携が未整備の項目には確認経路又は日次対象外が残る。D005・D006・D008・D009にも、指定を識別できても日次の検査本体が登録範囲外の項目がある。電子点数表のコード対応は扱っていない。`rapid_designation_agrees` と `rapid_test_agrees` は同じ項目IDと指定を与えたときの二経路の一致を示し、合成日で4項目40点、6候補から上限5項目50点を検査した。
 
 旧89種の出発点は3a-4eの旧集計表と旧参照の逆引き。旧種は同じ選択を複数条項で表す場合があり、131群は条項IDで数える。旧種ごとの対応と理由を列挙したLean表は引き続き残る。
+
+## 工程3a-4r
+
+基準診療日2026-10-22、外来の検体検査。日次 `prepare` と同じ計算で、採否適用後の実施から作った型付きの包括群と、実施料一覧への点数射影を保持する。`extra_bundle_group_output` は一キーの出力、`extra_bundle_group_members` は採否前後の割当て、`extra_bundle_points` はその点数一覧、`scope_bundle_points` は日次 `Scope` の下での出力を主語とする。各成分で表の前提が成立すると、区分側の規則の解が存在して一意であり、その点数射影と日次点数が両方向で一致する。3a-4qの `daily_*_points` は引き続き区分側の定理。D016〜D021の方式・菌種・採取群は今回のまとめ定理の対象外。[日次モデル](../Sanri/SpecimenRawDay.lean)
+
+| 群 | 日次で保持する区分側の入力と射影 | 日次で確認できる前提・残件 |
+| --- | --- | --- |
+| D004-2 項1注1・2 | `DailyBundle.tumor`、がん種別の `Group` から簡易・複雑を含む `GroupResult.total` | `tumorTissueGroup(s)` の成功値に実施の対応と `Group.Valid` がある |
+| D006 注 | `DailyBundle.coagulation`、採否後の `DrawGroup` から本体内訳の合計 | `DrawGroup.Valid` が前提。適応や選択調査の十分性を含む各 `Context` の適格性との接続は残る。フィブリノゲン加算はこの射影に含めない |
+| D006-4 注2 | `DailyBundle.genetic`、一採取の主検査と他疾患を保持した `Context` から `Result.total` | `geneticContexts` の成功値に `Eligible` がある |
+| D006-27 注1・2 | `DailyBundle.panel`、一採血の評価済みリストから通常・高点数の `DrawPoints.total` | `Draw.Assesses` を満たす採血の存在が前提。採血の網羅性と個別評価時のコンテキストを同一の `Draw` で再構成する接続は残る |
+| D007 注 | `DailyBundle.chemistry`、`chemistryDraws` が返す採否・算定項目統合後の一覧 | 点数規則の追加前提なし |
+| D008 注 | `DailyBundle.endocrine`、`endocrineDraw` が返す血液項目一覧 | 点数規則の追加前提なし。準用・尿を含む拡張は今回の範囲外 |
+| D009 注2 | `DailyBundle.marker`、採血の `Bundle` の `items` | `Bundle.Eligible` が前提。悪性腫瘍の疑い、管理料経路、診断エピソードの履歴はこの群構成で未設定 |
+| D011(1) | `DailyBundle.rh`、`rhSpecimenInput` が返す一検体の `Context` | `rhSpecimenInput_eligible` で非空と同一検体から適格性を導出 |
+| D012 項11注 | `DailyBundle.viral`、同一検体の `ViralGroup` と重複排除した対象数 | `Assessed` が前提。項11の治療上の必要性と対象別の実施条件を保持していない |
+| D012 項46注 | `DailyBundle.classTiter`、採否後の `ClassGroup` と対象数 | `Assessed` が前提。共通採否から区分側の `combined` へ構成・対象・抗体クラスを渡す接続は残る |
+| D014 注1 | `DailyBundle.autoantibody`、確認済み同日範囲の `BundleGroup` | `Assessed` が前提。日次の範囲確認から各項目の診断条件・併測事実は導いていない |
+| D015 項13注 | `DailyBundle.ige`、抗原識別子付きの `IgeDraw` | `specificIgeDraw_assessed` で先頭実施の存在・抗原の重複なし・同一採血を導出 |
+
+D013注は、`HepatitisCounting` に採用後の群と実施時の群を保持する。`hepatitis_retained_output` は採用後の群の件数と単価合計、`hepatitis_performed_output` は実施時の群の件数に対応する。実施件数が3以上なら単価合計に依存しない。3未満では日次が採用後の単価合計を使うため、実施群の既存規則との一致には両群の単価合計の一致が必要。まとめ定理には対応する `Assessed` と、数えた件数が型付き群と一致する前提も残る。既存の合成例で三実施から一件を除いたときに228点と290点になる差は維持した。
+
+合成日から、D007八項目99点、D008三項目410点、D006-4二疾患5820点、D006採否後四件600点を、日次経路で用いた包括成分として取り出す。D012項11の例では `mixedTiterDay.Scope none` と日次79点が成立し、その実施の `Assessed` は不成立。日次が治療上の必要性を区分側の入力に渡していないことによる。
+
+### 旧89種と選択131群
+
+旧接続表を11・16・44・15・3種に分けて復元した。D010項8の相手側と後段のD001(3)再掲は元の種に含めた。併記された相手側の条項、D007(25)の適格性、D015(4)アの一検体一回は `LegacyConnection.references` に記録した。一種の採否を代表する登録IDは `LegacyConnection.target` に指定した。D006-4注2は包括額の主検査選定であり、現行一覧にも同じIDがある。登録先がない種は0、複数の登録先を持つ種は0、対応する固有IDは89。全IDの存在を `decide` で検査した。この数え方では現行一覧の残る42IDは旧種の直接の対応先に含まれない。関連条項との対応と原文の適用範囲は引き続き個別レビューの対象。[対応表](../Sanri/SpecimenSelectionLegacy.lean)
+
+### 迅速指定
+
+`SpecimenRapidDesignation.table` は別表第九の二の一〜十を順に対応付ける。計42件で、号ごとの件数・型付き項目の重複なし・指定判定の被覆を `decide` で検査する。`rapidDayPath` では日次本体に未収載の10件を検査した。
+
+| 別表の号 | 型付きの対応 | 日次の経路 |
+| --- | --- | --- |
+| 一、二 | D000の区分、D002鏡検法 | `Item.urine`、`Item.sediment` |
+| 三 | `Fecal.hemoglobin` | 直接入力と `Individual.d003` |
+| 四 | `BloodMorphology.Item` の3項目 | `Item.morphology` で指定を識別。現行の本体評価は血算を収載し、ESR・HbA1cの日次本体は対象外 |
+| 五 | `D006.Item` の5項目 | 直接入力のDダイマー、他は区分別確認済みの `Individual.d006` |
+| 六 | `BloodChemistry.Item` の21項目、`GlycemicTests.Item.glycatedAlbumin` | 直接入力のD007登録範囲、グリコアルブミンは月内主検査一件を確認した `Individual.glycatedAlbumin`。その他のD007項目には型があっても日次本体の未収載あり |
+| 七、八 | `D008.Item` の3項目、`D009.Item` の4項目 | 区分別確認済みの `Individual.d008`・`Individual.d009` |
+| 九、十 | `D015.Item.crp`、`D017.Item.otherMicroscopy` | 区分別確認済みの `Individual.d015`・`Individual.d017` |
+
+D003項5とD015項1の定性枝は、告示第69号では定性の語が付く別項目又は別枝。別表の名称は無修飾で、定性枝も包含するという明示がないため、定性枝については `none` とし確認入力に委ねた。別表に区分がないときは指定外とする。区分は指定表にあるが型付きの枝を確認できない `.individual` には確認経路を残す。当日項目IDと当日の実施・説明等の事実は確認入力を使う。[原文確認範囲](source-register.md#工程3a-4rの迅速指定)
