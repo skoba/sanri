@@ -446,6 +446,17 @@ def eligibilityRules : List (Rule Context Unit) :=
 
 def Eligible (c : Context) : Prop := Satisfies eligibilityRules c ()
 
+/-- 日次の五項目では通知(8)イの併測条件を確認すれば個別適格性が得られる。 -/
+theorem daily_item_eligible (c : Context)
+    (item : c.item ∈ [Item.antithrombinActivity, .pic, .dDimer, .tat, .prothrombinFragment])
+    (selection : c.item ∈ competingMarkers → MarkerSelection c) : Eligible c := by
+  have selected : markerCombinationRule.holds c () := (markerCombinationRule_holds c).mpr selection
+  simp only [List.mem_cons, List.not_mem_nil, or_false] at item
+  rcases item with h | h | h | h | h <;>
+    simp [Eligible, eligibilityRules, satisfies_cons, satisfies_nil, condition, crossMixingRule,
+      pivkaRule, inhibitorQuantitationRule, vwfRule, thrombomodulinRule, fibrinMonomerParagraph,
+      fibrinMonomerRule, selected, activityParagraph, plateletDifferentialRule, inhibitorParagraph, h]
+
 def Item.bundleEligible (i : Item) : Bool := decide (14 ≤ i.number ∧ i.number ≤ 34)
 
 structure DrawGroup where

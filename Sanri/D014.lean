@@ -735,6 +735,23 @@ theorem determines (c : Context) (h : Eligible c) :
 def IsBundleItem (i : Item) : Prop :=
   (10 ≤ i.number ∧ i.number ≤ 16) ∨ i.number ∈ [18, 19, 23, 35, 36]
 
+/-- 日次で扱う告示項13・14・15の定量三枝。 -/
+theorem daily_item_eligible (c : Context)
+    (item : c.item ∈ [Item.rnpQuant, .smQuant, .ssbQuant]) :
+    Eligible c ∧ IsBundleItem c.item := by
+  simp only [List.mem_cons, List.not_mem_nil, or_false] at item
+  rcases item with h | h | h <;>
+    simp [Eligible, eligibilityRules, satisfies_cons, satisfies_nil, IsBundleItem, Item.number,
+      facilities, rheumatoidLimit, galactoseMethod, thyroidChoice, rnaPolymerase, centromere, arsChoice,
+      ccpParagraph, ccpPurpose, ccpDiagnosis, ccpTreatment, ccpChoice, thyroidStimulation, lkmParagraph,
+      lkmClinical, cardiolipinChoice, apsParagraph, apsCardiolipin, apsBetaIgg, apsBetaIgm, apsChoice,
+      igg2, mpoAnca, gbm, lupus, dsg3Paragraph, dsg3Clinical, vulgarisChoice, bp180, dermatomyositis,
+      dsg1Paragraph, dsg1Clinical, foliaceusChoice, igg4, gm1, gq1b, skinComboParagraph, skinComboClinical,
+      skinComboChoice, achrParagraph, achrClinical, achrChoice, glutamate, aquaporinRule,
+      muskParagraph, muskClinical, muskChoice, vgccParagraph, vgccMethod, vgccException, nodopathy,
+      hlaScreen, gmCsf, hlaIdentify, noticeRule, branchRule, DistinctSelected, PairChoice,
+      rheumatoidGroup, ccpItems, apsItems, joItems, h]
+
 structure BundleGroup where
   site : Site
   tests : List Context

@@ -171,6 +171,23 @@ def d006_27 (c : D006PlasmaPanel.Context) (_eligible : D006PlasmaPanel.Eligible 
       ((D006PlasmaPanel.individual_iff _ _).mpr rfl) with
     plasmaPanelItem := some (.panel c.performance.item) }
 
+/-- 個別のD006-12評価を、同じ文脈を確認した採血群の評価に射影する。 -/
+theorem d006_12_member_points (d : D006PlasmaPanel.Draw)
+    (c : D006GeneTests.Egfr.Context) (r : D006GeneTests.Egfr.Result)
+    (eligible : D006GeneTests.Egfr.Eligible c) (scheduled : D006GeneTests.Egfr.scheduled c = some r)
+    (context : d.egfrContexts c.performance.id = some c) :
+    d.MemberPoints { (d006_12 c r eligible scheduled).performance with item := .egfr }
+      (d006_12 c r eligible scheduled).points :=
+  ⟨c, r, context, rfl, (D006GeneTests.Egfr.satisfies_iff _ _).mpr ⟨eligible, scheduled⟩, rfl⟩
+
+/-- 個別のD006-27評価を、同じ文脈を確認した採血群の評価に射影する。 -/
+theorem d006_27_member_points (d : D006PlasmaPanel.Draw)
+    (c : D006PlasmaPanel.Context) (eligible : D006PlasmaPanel.Eligible c)
+    (context : d.panelContexts c.performance.id = some c) :
+    d.MemberPoints { (d006_27 c eligible).performance with item := .panel c.performance.item }
+      (d006_27 c eligible).points :=
+  ⟨c, context, rfl, eligible, (D006PlasmaPanel.individual_iff _ _).mpr rfl⟩
+
 def d006_28_to_31 (c : D006Late.Context)
     (eligible : D006Late.Eligible c) : Individual :=
   fromRule c.performance (D006Late.judgmentTest c.performance.item) c
