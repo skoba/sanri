@@ -900,4 +900,131 @@ example :
       (checkedProjection clause (keys.filter fun p => group.members.contains p.id) group).isSome) =
       true := by decide
 
+/-- 区分側に対応する Lean 規則が見つかったか。日次への接続状態とは独立。 -/
+inductive DivisionRuleStatus where
+  | present | notFound
+  deriving DecidableEq, Repr
+
+structure OutsideReview where
+  id : String
+  reason : OutsideReason
+  divisionRule : DivisionRuleStatus
+  deriving DecidableEq, Repr
+
+private def outsideRuleIds : List String := [
+  D001.pancreaticRule.id,
+  D001.colitisRule.id,
+  UrineSediment.microscopySelectionRule.id,
+  D003.colonoscopyRule.id,
+  D004Tumor.hematologicRule.id,
+  D004Tumor.egfrRule.id,
+  D004Tumor.alkRule.id,
+  D004Tumor.her2Rule.id,
+  D004Tumor.brcaRule.id,
+  BloodMorphology.eosinophilRule.id,
+  BloodMorphology.malariaRule.id,
+  D006GeneTests.Ccr4.combinationRule.id,
+  D006Oncology.Bladder.combinationRule.id,
+  D006Targeted.PlasmaRas.principalRule.id,
+  D006Targeted.LungPanel.principalRule.id,
+  D006PlasmaPanel.alkPathology.id,
+  D006PlasmaPanel.ntrkBrca.id,
+  D006PlasmaPanel.rasPlasma.id,
+  D006PlasmaPanel.msiBrca.id,
+  BloodChemistryFurther.alpMethodRule.id,
+  D008.cprRule.id,
+  D008.hcgChoiceRule.id,
+  D008.bnpChoice.id,
+  D008.boneMarkerRule.id,
+  D008.tracpChoiceRule.id,
+  D008.alpRule.id,
+  D008.betaCtxChoice.id,
+  D008.estrogenRule.id,
+  D011.pf4Choice.id,
+  D012.stoolAntigenRule.id,
+  D012.strepCultureRule.id,
+  D012.pneumoniaeChoice.id,
+  D012.o157Rule.id,
+  D012.ecoliCultureIncluded.id,
+  D012.gonococcusCultureRule.id,
+  D012.herpesSkinRule.id,
+  D012.glucanRule.id,
+  D012.pertussisChoice.id,
+  D012.covidFluExcludes.id,
+  D012.covidRsExcludes.id,
+  D012.covidFluRsExcludes.id,
+  D012.toxoplasmaAvidityRule.id,
+  D012.hivSpecificRule.id,
+  D014.rheumatoidLimit.id,
+  D014.galactoseMethod.id,
+  D014.arsChoice.id,
+  D014.ccpChoice.id,
+  D014.cardiolipinChoice.id,
+  D014.igg2.id,
+  D014.skinComboChoice.id,
+  D015.saaChoice.id,
+  D015.fibronectinChoice.id,
+  D015.sccaChoice.id,
+  D015.lightChainChoice.id,
+  D017.sedimentChoice.id,
+  D017.oneExamination.id,
+  D018.selectedSite.id,
+  D018.perSpecimen.id,
+  D023.trachomatisChoice.id,
+  D023.gonococcusChoice.id,
+  D023.combinedGenitourinaryIndication.id,
+  D023.hpvMain.id,
+  D023.pyloriCollection.id,
+  D023.pneumoniaPanelExclusions.id,
+  D023.respiratoryWithoutCovid.id,
+  D023.panelWithoutCovidU.id,
+  D023.respiratoryWithCovid.id,
+  D023.panelWithCovidKo.id,
+  D023.csfPanelExclusions.id,
+  D023Other.pbp2Main.id,
+  D023Other.rapidPbp2Exclusion.id,
+  SpecimenCollectionGeneral.exclusive.id,
+  D006Genetic.bundleRule.id,
+  (BloodChemistryFurther.Pair.rule .carnitineAndD010).id,
+  (BloodChemistryFurther.Pair.rule .inulinAndCreatinineClearance).id,
+  D017.causativeSite.id,
+  D023.groupAStrep.id,
+  (BloodChemistryAdditional.Group.rule .monthlyTroponins).id,
+  "notice/D007/paragraph/23/i"
+] ++ D004.rules.map (·.id) ++ GlycemicTests.ordinaryRules.map (·.id) ++
+  BloodChemistryFurther.eligibilityRules.map (·.id) ++
+  BloodChemistryAdditional.eligibilityRules.map (·.id) ++
+  BloodChemistryLate.rules.map (·.id)
+
+-- (23)イはD007(25)と同じ排他規則に記録されている。
+example : (BloodChemistryFurther.Pair.rule .cystatinAndPentosidine).id =
+    "notice/D007/paragraph/23/i+notice/D007/paragraph/25" := by decide
+
+/-- 登録のない対象外群を理由と区分規則の有無で列挙する。 -/
+def outsideReview : List OutsideReview :=
+  inventory.filterMap fun e => do
+    if e.dayRegistration.isSome then none else
+      let reason ← e.outsideReason
+      return ⟨e.id, reason, if outsideRuleIds.contains e.id then .present else .notFound⟩
+
+def outsideCounts (reason : OutsideReason) : Nat × Nat :=
+  let groups := outsideReview.filter (·.reason == reason)
+  (groups.length, (groups.filter (·.divisionRule == .present)).length)
+
+theorem outside_review_coverage :
+    outsideReview.length = 92 ∧ (outsideReview.map (·.id)).Nodup ∧
+      outsideReview.all (·.divisionRule == .present) = true ∧
+      [OutsideReason.external, .key, .role, .period, .shape, .projection, .notSelection].map
+        outsideCounts = [(7, 7), (12, 12), (36, 36), (16, 16), (10, 10), (9, 9), (2, 2)] := by decide
+
+/-- D005(3)の二者の場合は既存の日次専用経路に接続済み。
+三項目が揃う場合は群の形状に関する残件。 -/
+def outsideSpecimenPairs : List (String × (BloodMorphology.Item × BloodMorphology.Item)) :=
+  [(BloodMorphology.eosinophilRule.id, (.eosinophilCount, .automatedDifferential)),
+   (BloodMorphology.eosinophilRule.id, (.eosinophilCount, .microscopicDifferential))]
+
+theorem outside_specimen_pairs_reviewed :
+    outsideSpecimenPairs.all (fun (id, _) =>
+      outsideReview.any (fun row => row.id == id && row.divisionRule == .present)) = true := by decide
+
 end Sanri.MedicalFee.SpecimenSelectionInventory

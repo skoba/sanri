@@ -1836,6 +1836,23 @@ private def nineTargets : List (Context × Target) :=
 private def nineTargetGroup : ViralGroup :=
   ⟨(sample .viralTiter).performance, nineTargets⟩
 
+theorem viral_titer_eligible (c : Context)
+    (item : c.performance.item = .local .viralTiter)
+    {target : Target} (identified : c.target = some target)
+    (notParvovirus : target ≠ .parvovirusB19)
+    (notFlu : target ≠ .influenzaA ∧ target ≠ .influenzaB)
+    (necessary : c.treatmentNecessity = some true)
+    (cross : viralClassChoice.holds c ()) : Eligible c := by
+  simp (config := { maxSteps := 500000 }) [Eligible, eligibilityRules,
+    satisfies_cons, satisfies_nil, stsRule, condition, mycoplasmaAntibodyRule,
+    mycoplasmaChromatographyRule, mycoplasmaFluorescenceRule, mycoplasmaSelection,
+    isMycoplasma, ureaseRule, stoolAntigenRule, isRotavirus, pyloriRule, pyloriMethodRule,
+    pyloriReferenceRule, viralParagraph, viralIndication, pyloriAntibodyRule, htlvRule,
+    influenzaChoice, metapneumovirusChoice, isFluTarget, pneumoniaeChoice, cross,
+    aspergillusRule, toxoplasmaChoice, hivClinicalRule, hivNeonatalRule, hivLiverRule, hivDigestiveRule,
+    hivSurgeryRule, historicalBranch, hivTransfusionRule, hivFollowUpRule, hivOtherInstitutionRule,
+    hivMethodRule, isHivScreening, item, identified, notParvovirus, notFlu.1, notFlu.2, necessary]
+
 example : nineTargetGroup.Assessed := by
   refine ⟨by simp [nineTargetGroup, nineTargets], by decide, ?_⟩
   simp (config := { maxSteps := 500000 }) [nineTargetGroup, nineTargets, titer, sample, Eligible, eligibilityRules,

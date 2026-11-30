@@ -176,6 +176,8 @@ structure Input where
   rapidDesignation : Nat → Option (Option Nat) := fun _ => none
   /-- 非採用又は通知(2)に列挙されない包括での項目数の扱い。 -/
   rapidOtherBasis : Nat → Option Bool := fun _ => none
+  /-- D012(6)アの治療上の必要性。実施IDごとの外部判断。 -/
+  viralTreatmentNecessary : Nat → Option Bool := fun _ => none
   /-- D014注1の適用群が当日の入力に収まるとの確認。 -/
   autoantibodyDayConfirmed : Bool := false
   /-- D007のPAG法とD008のBAPが通知D008(16)の併施範囲に入るか。 -/
@@ -1835,6 +1837,14 @@ private def hepatitisBundleEvaluation (g : HepatitisCounting) (reading : Hepatit
       | .retained => (hepatitis_retained_output g p).mp hp
       | .performed => (hepatitis_performed_output g p h.2.2).mp hp))
 
+/-- 項46の検体・識別条件。個別の併測文脈への適格性を別に保持する。 -/
+private def classTiterStructure (g : D012.ClassGroup) : Prop :=
+  g.measurements.length ≠ 0 ∧ (g.measurements.map (·.1.performance.id)).Nodup ∧
+    (g.measurements.map Prod.snd).Nodup ∧
+    ∀ pair ∈ g.measurements,
+      pair.1.performance.item = .local .classSpecificTiter ∧ pair.1.target = some pair.2 ∧
+      g.anchor.sameSpecimen pair.1.performance = some true
+
 /-- 日次に接続した包括群。各構成子が区分側の入力型を保持する。 -/
 inductive DailyBundle where
   | tumor (group : D004Tumor.Group) (valid : group.Valid)
@@ -1845,8 +1855,8 @@ inductive DailyBundle where
   | rh (group : D011.Context) (eligible : D011.Eligible group)
   | hepatitis (group : HepatitisCounting) (reading : HepatitisCountReading) (count : Nat)
   | ige (group : D015.IgeDraw) (assessed : group.Assessed)
-  | viral (group : D012.ViralGroup)
-  | classTiter (group : D012.ClassGroup)
+  | viral (group : D012.ViralGroup) (assessed : group.Assessed)
+  | classTiter (group : D012.ClassGroup) (structureChecked : classTiterStructure group)
   | autoantibody (group : D014.BundleGroup)
   | genetic (group : { ctx : D006Genetic.Context // D006Genetic.Eligible ctx })
   | panel (items : List D006PlasmaPanel.Assessed)
@@ -1873,13 +1883,17 @@ def DailyBundle.evaluation : DailyBundle → BundleEvaluation
   | .ige g assessed =>
     .rate D015.igeRules g True (SpecimenTests.groupedBase .specificIgE g.tests.length 0)
       (fun _ => D015.ige_determines g assessed) (D015.ige_legacy_iff g)
-  | .viral g =>
-    .rate D012.viralRules g g.Assessed (SpecimenTests.groupedBase .viralAntibodies g.targetCount 79)
-      (D012.viral_determines g) (D012.viral_legacy_iff g)
-  | .classTiter g =>
-    .rate D012.classGroupRules g g.Assessed
+  | .viral g assessed =>
+    .rate D012.viralRules g True (SpecimenTests.groupedBase .viralAntibodies g.targetCount 79)
+      (fun _ => D012.viral_determines g assessed) (D012.viral_legacy_iff g)
+  | .classTiter g checked =>
+    .rate D012.classGroupRules g (∀ pair ∈ g.measurements, D012.Eligible pair.1)
       (SpecimenTests.groupedBase .classSpecificViralAntibodies g.targetCount 200)
-      (D012.class_group_determines g) (D012.class_group_legacy_iff g)
+      (fun eligible => D012.class_group_determines g
+        ⟨fun h => checked.1 (congrArg List.length h), checked.2.1, checked.2.2.1,
+          fun pair hp => ⟨(checked.2.2.2 pair hp).1, (checked.2.2.2 pair hp).2.1,
+            (checked.2.2.2 pair hp).2.2, eligible pair hp⟩⟩)
+      (D012.class_group_legacy_iff g)
   | .autoantibody g =>
     .rate D014.bundleRules g g.Assessed (SpecimenTests.groupedBase .autoantibodies g.count g.sum)
       (D014.bundle_determines g) (D014.bundle_iff g)
@@ -1894,6 +1908,86 @@ def DailyBundle.evaluation : DailyBundle → BundleEvaluation
       (fun _ _ h => congrArg D006PlasmaPanel.DrawPoints.total ((D006PlasmaPanel.bundle_iff _ _).mp h))
 
 def DailyBundle.points (b : DailyBundle) : Nat := b.evaluation.points
+
+private def Input.viralMeasurement (c : Input) (choices : List GroupChoice)
+    (p : Performance Item) :
+    Option { pair : D012.Context × D012.Target //
+      pair.1.performance.item = .local .viralTiter ∧ pair.1.target = some pair.2 ∧
+      D012.Eligible pair.1 } := do
+  let .viralTiter target := p.item | none
+  if allowed : target ≠ .parvovirusB19 ∧ target ≠ .influenzaA ∧ target ≠ .influenzaB then
+    if necessary : c.viralTreatmentNecessary p.id = some true then
+      let performance : Performance D012.RelatedTest := { p with item := .local .viralTiter }
+      let candidates := choices.filter fun choice =>
+        choice.group.source == D012.viralClassChoice.source && choice.group.members.contains p.id
+      let picked ← match candidates with
+        | [] => some none
+        | [choice] => some (some choice)
+        | _ => none
+      let rows : List D012.Context := match picked with
+        | none => [{ performance, target := some target }]
+        | some choice => (c.rows.filterMap Item.titerContext).filter
+            fun row => choice.group.members.contains row.performance.id
+      let keep := picked.map (·.selected) |>.getD [p.id]
+      let combined : D012.Combined := { members := rows.map (·.performance), selected := some keep }
+      let ctx : D012.Context := {
+        performance
+        target := some target
+        treatmentNecessity := c.viralTreatmentNecessary p.id
+        combined := some combined }
+      haveI := List.decidableBAll (fun q : Performance D012.RelatedTest =>
+        q.site.patient = performance.site.patient ∧ q.site.institution = performance.site.institution)
+        combined.members
+      haveI : Decidable (combined.Valid performance) := by
+        unfold D012.Combined.Valid
+        infer_instance
+      if valid : combined.Valid performance then
+        let bucket : List D012.Context :=
+          rows.map fun row => if row.performance = performance then ctx else row
+        have members : combined.members = bucket.map (·.performance) := by
+          simp only [combined, bucket, List.map_map, Function.comp_def]
+          congr 1
+          funext row
+          split <;> simp_all [ctx]
+        have member : ctx ∈ bucket := by
+          have present : performance ∈ rows.map (·.performance) := valid.1
+          obtain ⟨row, hr, eq⟩ := List.mem_map.mp present
+          exact List.mem_map.mpr ⟨row, hr, by simp [eq]⟩
+        if kept : p.id ∈ keep then
+          match checked : checkedCrossTiterChoice bucket keep with
+          | none => none
+          | some choice =>
+            have chosen : choice.selected = keep := by
+              unfold checkedCrossTiterChoice at checked
+              dsimp only at checked
+              split at checked
+              · contradiction
+              · cases checked
+                rfl
+            have cross := viral_cross_projection bucket keep ctx combined rfl valid members rfl
+              member choice checked (by simpa [chosen] using kept)
+            return ⟨(ctx, target), rfl, rfl,
+              D012.viral_titer_eligible ctx rfl rfl allowed.1 allowed.2 necessary cross⟩
+        else none
+      else none
+    else none
+  else none
+
+private def Input.viralBundle (c : Input) (choices : List GroupChoice)
+    (anchor : Performance Item) (members : List (Performance Item)) :
+    Option { g : D012.ViralGroup // g.Assessed } := do
+  let checked ← members.mapM (c.viralMeasurement choices)
+  let measurements := checked.map Subtype.val
+  let first : Performance D012.RelatedTest := { anchor with item := .local .viralTiter }
+  haveI := List.decidableBAll (fun pair : D012.Context × D012.Target =>
+    first.sameSpecimen pair.1.performance = some true) measurements
+  if valid : measurements.length ≠ 0 ∧ (measurements.map (·.1.performance.id)).Nodup ∧
+      (∀ pair ∈ measurements, first.sameSpecimen pair.1.performance = some true) then
+    return ⟨⟨first, measurements⟩, (fun h => valid.1 (congrArg List.length h)), valid.2.1,
+      fun pair member => by
+        obtain ⟨row, _, rfl⟩ := List.mem_map.mp member
+        exact ⟨row.property.1, row.property.2.1, valid.2.2 _ member, row.property.2.2⟩⟩
+  else none
 
 /-- 採否適用後の一キーの実施を区分別の型付き群に渡す。
 D013の実施件数の読みでは、採否適用前の同じキーの実施も受け取る。 -/
@@ -1993,15 +2087,8 @@ def Input.extraBundleGroup (c : Input) (choices : List GroupChoice)
           return [.ige draw (specificIgeDraw_assessed first rows draw output
             ⟨antigen, List.mem_cons_self⟩ nodup typed)]
     | .viralTiter _ =>
-      let rows := members.filterMap fun p => match p.item with
-        | .viralTiter t =>
-          let test : D012.Context := {
-            performance := { p with item := .local .viralTiter }
-            target := some t }
-          some (test, t)
-        | _ => none
-      let draw ← viralSpecimen { anchor with item := .local .viralTiter } rows
-      return [.viral draw]
+      let group ← c.viralBundle choices anchor members
+      return [.viral group.val group.property]
     | .classTiter _ _ =>
       let rows := members.filterMap fun p => match p.item with
         | .classTiter t a =>
@@ -2012,9 +2099,13 @@ def Input.extraBundleGroup (c : Input) (choices : List GroupChoice)
           some (test, t)
         | _ => none
       let draw ← classSpecimen { anchor with item := .local .classSpecificTiter } rows
-      let targets := draw.measurements.map Prod.snd
-      if targets.eraseDups != targets then none
-      else some [.classTiter draw]
+      haveI := List.decidableBAll (fun pair : D012.Context × D012.Target =>
+        pair.1.performance.item = .local .classSpecificTiter ∧ pair.1.target = some pair.2 ∧
+        draw.anchor.sameSpecimen pair.1.performance = some true) draw.measurements
+      haveI : Decidable (classTiterStructure draw) := by
+        unfold classTiterStructure
+        infer_instance
+      if checked : classTiterStructure draw then some [.classTiter draw checked] else none
     | .autoantibody _ =>
       let typed := members.filterMap fun p => match p.item with
         | .autoantibody i => some ({ p with item := i } : Performance D014.Item)
@@ -2509,6 +2600,49 @@ theorem scope_bundle_points (c : Input) (selected : Option (List Nat)) (scope : 
   exact ⟨raw, execution, h, prepared.trans (congrArg some eq.symm),
     fun e he => ⟨execution.bundle_member e he, fun checked =>
       ⟨e.evaluation.determines checked, e.evaluation.points_iff checked⟩⟩⟩
+
+/-- 日次の項11成分では区分側の適格性を別に仮定しなくてよい。 -/
+theorem scope_viral_bundle_points (c : Input) (selected : Option (List Nat))
+    (scope : c.Scope selected) :
+    ∃ raw execution, c.confirmDay selected = some (raw, execution) ∧
+      ∀ g (assessed : D012.ViralGroup.Assessed g),
+        DailyBundle.viral g assessed ∈ execution.bundles →
+        ∃ points ∈ execution.points, Satisfies D012.viralRules g points ∧
+          ∀ other, Satisfies D012.viralRules g other → other = points := by
+  obtain ⟨raw, execution, output, _, projected⟩ := scope_bundle_points c selected scope
+  refine ⟨raw, execution, output, fun g assessed member => ?_⟩
+  have inDay := (projected (.viral g assessed) member).1
+  exact ⟨(DailyBundle.viral g assessed).points, inDay, (D012.viral_legacy_iff _ _).mpr rfl,
+    fun _ h => (D012.viral_legacy_iff _ _).mp h⟩
+
+inductive PendingBundle where
+  | classTiter | marker | autoantibody | coagulation | plasmaPanel
+  deriving DecidableEq, Repr
+
+inductive PendingBundleFact where
+  | classCombinedMembership | classCombinedSelection
+  | markerBundleStructure | malignancyAssessment | managementRouteAndHistory | diagnosticEpisodeHistory
+  | autoantibodyBundleStructure | autoantibodyEligibilityProjection
+  | coagulationDrawStructure | coagulationSurveyRelations
+  | assessedDrawCoverage | assessedDrawContexts
+  deriving DecidableEq, Repr
+
+/-- 区分規則の追加前提を外すために残る主な接続。 -/
+def pendingBundleFacts : List (PendingBundle × List PendingBundleFact) :=
+  [(.classTiter, [.classCombinedMembership, .classCombinedSelection]),
+   (.marker, [.markerBundleStructure, .malignancyAssessment, .managementRouteAndHistory,
+     .diagnosticEpisodeHistory]),
+   (.autoantibody, [.autoantibodyBundleStructure, .autoantibodyEligibilityProjection]),
+   (.coagulation, [.coagulationDrawStructure, .coagulationSurveyRelations]),
+   (.plasmaPanel, [.assessedDrawCoverage, .assessedDrawContexts])]
+
+theorem pending_bundle_coverage :
+    (pendingBundleFacts.map Prod.fst).Nodup ∧
+      pendingBundleFacts.all (fun (_, facts) => !facts.isEmpty && decide facts.Nodup) = true ∧
+      ∀ group : PendingBundle, group ∈ pendingBundleFacts.map Prod.fst := by
+  refine ⟨by decide, by decide, ?_⟩
+  intro group
+  cases group <;> decide
 
 def Input.Permits (c : Input) (selected : Option (List Nat)) (r : Breakdown) : Prop :=
   ∃ prep execution day, c.prepare selected = some (prep, execution) ∧
@@ -3440,7 +3574,8 @@ example : (markerDay.withoutAdditions none).map Breakdown.execution = some [410,
 example : total markerDay none = some 784 := by decide
 
 private def viralTiterDay (rows : List (Performance Item)) : Input :=
-  { (confirmInactive base ["notice/D023/paragraph/2/a", "notice/D023/paragraph/5/a"]) with rows }
+  { (confirmInactive base ["notice/D023/paragraph/2/a", "notice/D023/paragraph/5/a"]) with
+    rows, viralTreatmentNecessary := fun _ => some true }
 
 private def immunologyDay : Input :=
   let rows : List (Performance Item) :=
@@ -4628,32 +4763,50 @@ example : ((geneticBundleDay.confirmDay none).map fun (_, e) => e.bundles.filter
 example : ((multiDivision.confirmDay (some [1, 20, 33])).map
     fun (_, e) => e.bundles.map DailyBundle.points) = some [93, 600, 290] := by decide
 
-private theorem viral_context_needs_indication (c : D012.Context)
-    (item : c.performance.item = .local .viralTiter) (missing : c.treatmentNecessity = none) :
-    ¬ D012.Eligible c := by
-  intro eligible
-  have condition := eligible D012.viralIndication (by simp [D012.eligibilityRules])
-  have fact : c.performance.item = .local .viralTiter →
-      c.treatmentNecessity = some true ∧ c.target.isSome = true ∧ c.target ≠ some .parvovirusB19 :=
-    condition
-  simp [missing] at fact
-  exact fact item
+-- 3a-4rの合成日から必要性の確認を除くと、項11の79点を返さず保留する。
+example :
+    let unconfirmed := { mixedTiterDay with viralTreatmentNecessary := fun _ => none }
+    unconfirmed.prepare none = none ∧ ¬ unconfirmed.Scope none := by
+  have held : ({ mixedTiterDay with viralTreatmentNecessary := fun _ => none }).prepare none =
+      none := by rfl
+  refine ⟨held, ?_⟩
+  rintro ⟨_, prep, execution, day, prepared, _⟩
+  rw [held] at prepared
+  contradiction
 
-/-- Scope が成立しても、項11の実施コンテキストには治療上の必要性が入っていない。 -/
-example : mixedTiterDay.Scope none ∧ ∃ raw execution g m,
-    mixedTiterDay.confirmDay none = some (raw, execution) ∧
-    DailyBundle.viral g ∈ execution.bundles ∧ m ∈ g.measurements ∧
-    (DailyBundle.viral g).points = 79 ∧ ¬ g.Assessed := by
-  let ctx : D012.Context :=
-    { performance := { id := 1, site, item := .local .viralTiter, specimen := some 1 }
-      target := some .rubella }
-  let group : D012.ViralGroup := ⟨ctx.performance, [(ctx, .rubella)]⟩
-  refine ⟨mixedTiterDay_scope, _, _, group, (ctx, .rubella), rfl, ?_, ?_, rfl, ?_⟩
-  · exact List.mem_cons_self
-  · exact List.mem_cons_self
-  · intro assessed
-    exact viral_context_needs_indication ctx rfl rfl
-      (assessed.2.2 _ List.mem_cons_self).2.2.2
+private def repeatedViralTiterDay : Input :=
+  viralTiterDay
+    [{ id := 1, site, item := .viralTiter .rubella, specimen := some 1 },
+     { id := 2, site, item := .viralTiter .rubella, specimen := some 1 },
+     { id := 3, site, item := .viralTiter .measles, specimen := some 1 }]
+
+private def viralBundlePoint? : DailyBundle → Option Nat
+  | .viral g h => some (DailyBundle.viral g h).points
+  | _ => none
+
+-- 三測定を二対象に統合し、日次の158点が区分規則の一意解になる。
+example : ∃ raw execution g, ∃ assessed : D012.ViralGroup.Assessed g,
+    repeatedViralTiterDay.confirmDay none = some (raw, execution) ∧
+    DailyBundle.viral g assessed ∈ execution.bundles ∧
+    158 ∈ execution.points ∧ Satisfies D012.viralRules g 158 ∧
+    ∀ other, Satisfies D012.viralRules g other → other = 158 := by
+  have scope : repeatedViralTiterDay.Scope none := by synthetic_scope
+  obtain ⟨raw, execution, computed, certified⟩ :=
+    scope_viral_bundle_points repeatedViralTiterDay none scope
+  have projected : (repeatedViralTiterDay.confirmDay none).map
+      (fun (_, e) => e.bundles.filterMap viralBundlePoint?) = some [158] := by decide
+  rw [computed] at projected
+  have listed : execution.bundles.filterMap viralBundlePoint? = [158] :=
+    Option.some.inj projected
+  have member : 158 ∈ execution.bundles.filterMap viralBundlePoint? := by simp [listed]
+  obtain ⟨bundle, inDay, point⟩ := List.mem_filterMap.mp member
+  cases bundle <;> simp [viralBundlePoint?] at point
+  rename_i g assessed
+  obtain ⟨p, inExecution, rate, unique⟩ := certified g assessed inDay
+  have equal : p = 158 :=
+    ((D012.viral_legacy_iff _ _).mp rate).trans point
+  subst p
+  exact ⟨raw, execution, g, assessed, computed, inDay, inExecution, rate, unique⟩
 
 private def coverageDays : List SyntheticDay :=
   [⟨rawDifferential 1, some [1], rawDifferential_scope⟩,
