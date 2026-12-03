@@ -518,3 +518,7 @@ ALP・皮膚抗体・電気泳動とL鎖で、一件選択の読みを固定し�
 ### 工程3a-4v
 
 基準診療日2026-10-22の外来。D013注は採用群の個別適格性、採血、項目範囲と一意性を日次で確認し、選んだ件数群から件数を直接得る。採用HBc抗体の通知(3)非該当は実施IDごとの確認入力とした。三件未満では採用群を合計する改訂規則を接続し、同じ群での旧規則との同値性と、2実施・1採用での異なる解を検査した。件数の読みは引き続き確認入力。`scope_hepatitis_bundle_points` と `scope_all_bundle_points` が日次成功から区分側の存在・一意性と点数一致を示し、`determines_with_bundle_points` は日次内訳の決定性もあわせて示す。通知(3)該当経路の履歴接続、通知(8)を含む包括対象七種の外への拡張、件数の読みの確定は残る。[群別記録](specimen-cross-division-inventory.md#工程3a-4v)・[原文確認範囲](source-register.md#工程3a-4vのd013注)
+
+### 工程3a-4w
+
+基準診療日2026-10-22の外来。迅速指定の未収載10件のうち、ESRとD007項1の総ビリルビン、ALP、コリンエステラーゼ、中性脂肪、LD、CKを日次実施料・判断料候補・迅速加算候補へ接続した。合成日でD007注の包括と迅速加算の5項目上限を検査し、`determines`、`determines_with_bundle_points`、`scope_all_bundle_points` を維持した。HbA1cの月内共通選択、ナトリウム・カリウムの血液ガス分析成分との区別、D003とD015の定性枝の指定範囲は残る。[項目別の到達](specimen-cross-division-inventory.md#工程3a-4w)・[原文確認範囲](source-register.md#工程3a-4wの迅速指定)

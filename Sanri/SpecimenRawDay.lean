@@ -46,11 +46,12 @@ def Item.supported : Item → Bool
     | _ => true
   | .tumorTissue _ => true
   | .morphology c => [BloodMorphology.Item.completeBloodCount, .eosinophilCount,
-      .automatedDifferential, .microscopicDifferential].contains c.item
+      .automatedDifferential, .microscopicDifferential, .esr].contains c.item
   | .chemistry i => [BloodChemistry.Item.bun, .uricAcid, .glucose, .ast, .alt, .creatinine,
       .totalProtein, .albumin, .gammaGT, .calcium, .ionizedCalcium,
       .uibcColorimetric, .tibcColorimetric, .hdlCholesterol, .ldlCholesterol,
-      .totalCholesterol, .proteinFractionation].contains i
+      .totalCholesterol, .proteinFractionation, .totalBilirubin, .alp, .cholinesterase,
+      .triglycerides, .ld, .ck].contains i
   | .ketone i => [.ketoneBodies, .ketoneFractions].contains i
   | .coagulation i => [D006.Item.antithrombinActivity, .pic, .dDimer,
       .tat, .prothrombinFragment].contains i
@@ -99,9 +100,7 @@ def rapidDayPath : SpecimenRapidDesignation.Entry → RapidDayPath
 
 example :
     (SpecimenRapidDesignation.table.flatten.filter (fun e => rapidDayPath e == .unavailable)) =
-      [.morphology .esr, .morphology .hemoglobinA1c, .chemistry .totalBilirubin,
-       .chemistry .alp, .chemistry .cholinesterase, .chemistry .triglycerides,
-       .chemistry .sodium, .chemistry .potassium, .chemistry .ld, .chemistry .ck] := by decide
+      [.morphology .hemoglobinA1c, .chemistry .sodium, .chemistry .potassium] := by decide
 
 /-- D007の併測について試す単位。条項ごとに指定する。 -/
 inductive CotestReading where
@@ -852,6 +851,7 @@ private def Item.outsideKey : Item → Option String
   | .fecal .lipids => some "lipids"
   | .morphology c => match c.item with
     | .completeBloodCount => some "completeBloodCount"
+    | .esr => some "esr"
     | _ => none
   | .chemistry i => match i with
     | .bun => some "bun"
@@ -861,6 +861,12 @@ private def Item.outsideKey : Item → Option String
     | .alt => some "alt"
     | .creatinine => some "creatinine"
     | .gammaGT => some "gammaGT"
+    | .totalBilirubin => some "totalBilirubin"
+    | .alp => some "alp"
+    | .cholinesterase => some "cholinesterase"
+    | .triglycerides => some "triglycerides"
+    | .ld => some "ld"
+    | .ck => some "ck"
     | _ => none
   | .endocrine i => match i with
     | .bap => some "bap"
@@ -3447,6 +3453,71 @@ private def morphologyRow (id : Nat) (item : BloodMorphology.Item) : Performance
       item
       counts := some [.redCells, .whiteCells, .hemoglobin, .hematocrit, .platelets]
       cellClasses := some [.lymphocyte, .monocyte, .neutrophil, .eosinophil, .basophil] } }
+
+private def newlyListedRapidDay (items : List BloodChemistry.Item) : Input :=
+  let context : BloodMorphology.Context :=
+    { item := .esr, esrInHouse := some true, esrContracted := some false }
+  let esr : Performance Item :=
+    { id := 1, site, specimen := some 2, draw := some 1, item := .morphology context }
+  { base with
+    rows := esr :: chemistryRows items
+    additions := { base.additions with selection := .rapid }
+    rapid := fun id => some ⟨id, true, true, true, true, true⟩ }
+
+private def newlyListedChemistry : List BloodChemistry.Item :=
+  [.totalBilirubin, .alp, .cholinesterase, .triglycerides, .ld, .ck]
+
+example :
+    let c := newlyListedRapidDay newlyListedChemistry
+    c.rows.all (fun row => c.rapidListed row.id == some true &&
+      (c.rapidDesignation row.id).isNone) = true ∧
+    (c.prepare none).map (fun (day, points) =>
+      (points, day.judgment.day.tests.map (fun t => SpecimenJudgment.categoryFor t.test),
+        day.additions.rapidCandidates [])) =
+      some ([93, 9], some .hematological :: List.replicate 6 (some .biochemicalI),
+        [1, 10, 11, 12, 13, 14, 15]) := by decide
+
+example :
+    let snapshot := fun n =>
+      ((newlyListedRapidDay (newlyListedChemistry.take n)).prepare none).map
+        (fun (day, points) =>
+          (points, 10 * min 5 (day.additions.rapidCandidates []).length))
+    snapshot 3 = some ([33, 9], 40) ∧
+    snapshot 4 = some ([44, 9], 50) ∧
+    snapshot 5 = some ([93, 9], 50) := by decide
+
+example :
+    let c := newlyListedRapidDay newlyListedChemistry
+    (({ c with rows := c.rows.map fun (row : Performance Item) =>
+      if row.id == 1 then
+        { row with item := .morphology { item := .esr, esrInHouse := some true } }
+      else row }).prepare none).isNone = true ∧
+    (({ c with rows := c.rows.map fun (row : Performance Item) => { row with draw := none } }).prepare none).isNone = true := by
+  decide
+
+example :
+    let c := newlyListedRapidDay
+      [.totalBilirubin, .alp, .cholinesterase, .hdlCholesterol, .totalCholesterol, .ldlCholesterol]
+    let c := { c with additions := { c.additions with selection := .none } }
+    let confirmed := { c with cholesterolReading := some .simultaneous }
+    (confirmed.prepare (some [13, 15])).isSome = true ∧
+      (confirmed.prepare none).isNone = true ∧
+      (c.prepare (some [13, 15])).isNone = true := by decide
+
+private def newlyListedMissingHistory : Input :=
+  let c := newlyListedRapidDay newlyListedChemistry
+  { c with additions := { c.additions with priorRapidItems := none } }
+
+example : ¬ newlyListedMissingHistory.Scope none := by
+  rintro ⟨_, prep, execution, day, prepared, collected, confirmed⟩
+  have history : (newlyListedMissingHistory.prepare none).map (fun (d, _) =>
+      (d.additions.selection, d.additions.priorRapidItems)) = some (.rapid, none) := by decide
+  rw [prepared] at history
+  have facts : prep.additions.selection = .rapid ∧ prep.additions.priorRapidItems = none := by
+    simpa using history
+  obtain ⟨prior, priorConfirmed, _, _, _⟩ := confirmed.rapid facts.1
+  rw [facts.2] at priorConfirmed
+  contradiction
 
 private def raw429 : Input :=
   { base with rows := morphologyRow 1 .completeBloodCount ::
