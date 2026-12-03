@@ -193,6 +193,23 @@ git check-ignore tensuhyo/inventory/3a-5h-{variants,reclassification}.json
 
 `inventory/3a-5h-reclassification.json` の `before` はローカル追加照合込みの3a-5g、`after` は今回の分類、`remaining` は情報不足の理由別件数、`rows` は固定分母の行別判定です。各行にコード、表の単位・方向・特例、原本行の位置と確認した根拠を保持します。
 
+### 工程3a-5iの追加資料と再判定
+
+[追加資料一覧](../docs/source-register.md#工程3a-5iの追加資料)のPDFと取得一覧を `mhlw/r08/` 配下に配置します。疑義解釈その15は `clarifications/`、過去通知は `historical-notices/`、過去の施設基準告示は `historical-facility/`、基準日後の留意事項改正は `post-baseline/`、診療報酬情報提供サービスの仕様・変更資料は `information-service/`、支払基金事例は `ssk-review/` に保存します。取得日が混在する一覧ではファイル別の `downloaded_at` を記録します。
+
+3a-5hと同じローカル入力を用意します。基準日マスターの検査・適応・方式と現行通知の列挙を手で確認し、`inventory/3a-5i-reference-inputs.json` に `as_of`（基準診療日）と `d004_2`（確認済みコードから通知の枝への辞書）を保存します。使用する通知の枝と頁は [群別レビュー](../docs/specimen-cross-division-inventory.md#工程3a-5iの追加資料による再判定) を参照してください。
+
+```sh
+python3 -m tools.r08_inventory
+python3 -m tools.specimen_backlog
+python3 -m tools.audit_specimen --lean-ledger specimen-lean-ledger.json --check-projection --review-3a-5h
+python3 -m tools.specimen_reclassification
+git check-ignore tensuhyo/mhlw/r08/{clarifications,historical-notices,historical-facility,post-baseline,information-service,ssk-review}/sources.json
+git check-ignore tensuhyo/inventory/3a-5i-{reference-inputs,reclassification}.json
+```
+
+索引は疑義解釈を追加します。再判定は参考PDFのハッシュ・サイズと報告の基準日・資料版を検査し、`inventory/3a-5i-reclassification.json` に追加のコード対応、確認した枝・発出文書・頁、3a-5hからの増減と残件の理由を出力します。標準監査の属性・群・事例射影は元の分母で再現できます。
+
 ## 残尿測定の限定的なCSV照合
 
 リポジトリのルートから実行します。対象コード・診療日・本文の共有上限と出典は、呼出元が確認して明示する入力です。スクリプト自身が本文やコード対応を公的資料から証明するわけではありません。

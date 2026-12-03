@@ -52,7 +52,8 @@ R08_DOWNLOADS = {
         "clarification-11-20260730.pdf": "c53a6fa2ae0749928a954e2ef7034318ab6442562f8b9ec6b5c24a488f933823",
         "clarification-12-20260902.pdf": "3a7fc8710cbe7e8473b79d2aba9c0738f31dbabfd3c809eadb64020793cc7026",
         "clarification-13-20260925.pdf": "0abbdc8253627b61aefd373fb675efb9f6b8a5bb81339de83e52a3fcdf2b0b5c",
-        "clarification-14-20261028.pdf": "b9f58794d536ee00fabe46dadc58ce2cb7d54d671f44e0dc6a603c3555b688a9"
+        "clarification-14-20261028.pdf": "b9f58794d536ee00fabe46dadc58ce2cb7d54d671f44e0dc6a603c3555b688a9",
+        "clarification-15-20261130.pdf": "c64ffb16114477c76ad5bc14c97eb4747e2755e30a12967678d8950cd1ffa253"
     },
     "corrections": {
         "correction-20260402.pdf": "57316f9df0d0c889b5bc57c04fbd99e1ab6fb7091c2e5a79c4f3a54b48f022d2",
@@ -69,6 +70,32 @@ R08_DOWNLOADS = {
         "tokkei-notification-0305-8.pdf": "81303bed9600cf81681bbd44a72e1b7a9c8cd3b78e7baa26618be766622dc9ba"
     }
 }
+# 3a-5iの参考資料。現行通知の改正・訂正索引へは投入しない。
+R08_SUPPLEMENTARY_DOWNLOADS = {
+    "ssk-review": {
+        "atukai-28-070930.pdf": "7a76526f47a3d0528d92900f2642020aa24c813d112c3f783f8911385076ccdb",
+    },
+    "post-baseline": {
+        "amendment-20261130-1130-1.pdf": "4fc0e902b4c6f065b87877f9d8c2f5efd3cde073e3ecf8d33886002039d53cfd",
+    },
+    "historical-facility": {
+        "tokkei-r02.pdf": "89ef890ea19cb4e3feac5348b0aa094084fda2b59f46e62f3d36ee4d31f19dc9",
+    },
+    "historical-notices": {
+        "amendment-r06-20240430-0430-1.pdf": "541e65d801f77b87c521a120c40807c38209641169a405f7a69e1202082af01e",
+        "kensa-20260227.pdf": "71133004e927a965c8d6350fbb15921c1daac22db91f50311b822007a5a5c464",
+        "kensa-20260130.pdf": "180e63a971961735d6fd61c8e664852529362a21c9b8555e5408084a2ea6d240",
+        "kensa-20251226.pdf": "10315e4c7c9317cef12c89e476423d1955c1afa7b39a8ab1ff267ace8b2c89f0",
+        "kensa-20251128.pdf": "087046def7762b25d8a63489f6b8efc054a0aeb10daf79652bf704f48bdd44b8",
+        "kensa-20251031.pdf": "df99c4c6fd0ef250cfcc312305d5b0fb4d4bf3ebc5a1ecfe4285afd54387131d",
+    },
+    "information-service": {
+        "R08bt1_1_kiroku.pdf": "2be242bae6b687642697aa4d419d2e300fc4189f5861858acb37ec881e6128f1",
+        "R08bt2_1_hyoujun.pdf": "f94408afe0923a475036e6334c9c2943b30aca6723b0da9adb5bcfeeb52a74e6",
+        "smente261013.pdf": "fad36ec9915be52bfd2f0aae85ee8d9f8431e091de6e67ffac8a0d5d2aba598b",
+    },
+}
+
 CLARIFICATION_01_SHA256 = "92ed2030276dae81a92d7be936de1d46ba2e77fa9acf568b5089d3ebe56af200"
 
 
@@ -80,11 +107,12 @@ def read_downloads(group: str) -> list[dict]:
         raise ValueError(f"登録先にシンボリックリンクがあります: {group}")
     listing = json.loads(manifest.read_text(encoding="utf-8"))
     downloads = listing["downloads"]
-    registered = R08_DOWNLOADS[group]
+    registered = (R08_DOWNLOADS | R08_SUPPLEMENTARY_DOWNLOADS)[group]
     if (len(downloads) != len(registered)
             or {row["path"]: row["sha256"] for row in downloads} != registered):
         raise ValueError(f"取得一覧が登録版と異なります: {group}")
-    return [{**row, "source_page": listing["source_page"], "downloaded_at": listing["downloaded_at"],
+    return [{**row, "source_page": row.get("source_page", listing["source_page"]),
+             "downloaded_at": row.get("downloaded_at", listing["downloaded_at"]),
              "discovery": "listed_on_source_page", "acquisition": "downloaded",
              "content_at_registration": "unreviewed", "formalization_this_round": "not_started"}
             for row in downloads]

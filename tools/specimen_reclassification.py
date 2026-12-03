@@ -209,3 +209,112 @@ def review(tables, mapping, records, prior_reverse, prior_frequency, variants):
                                     special=row.get("special"), unit=row.get("unit", table),
                                     direction=row.get("direction"), limit=row.get("limit"), **positions))
     return {"before": before, "after": after, "remaining": reasons, "rows": rows}
+
+
+def review_d004_2_references(previous, audit, reviewed_codes):
+    """原本レビューで確かめた枝を、3a-5hの固定分母に重ねる。"""
+    if any(previous[key] != audit[key] for key in ("as_of", "master_source", "table_source")):
+        raise ValueError("3a-5hと監査入力の基準日・資料版が異なります")
+
+    references = {}
+    for code, branch in reviewed_codes.items():
+        entry = audit["mapping_by_code"][code]
+        master = entry["master"]
+        lean_item, points, document, page = D004_2_BRANCHES[branch]
+        if (entry["lean"] is not None or entry["reason_type"] != "準用の由来・項目未確定"
+                or tuple(master[key] for key in (
+                    "章", "部", "区分", "項番", "準用元区分", "準用元項番",
+                    "告示等識別区分1", "点数識別", "新又は現点数", "基準日に使用可能",
+                )) != ("2", "3", "D004-2", "1", "D004-2", "1", "5", "3", points, "1")):
+            raise ValueError("確認した準用枝と基準日マスターの構造が異なります")
+        references[code] = {
+            "division": "D004-2", "item": 1, "lean_item": lean_item,
+            "clause": f"notice/D004-2/paragraph/{branch}",
+            "document": document, "pdf_page": page, "effective_from": "2026-06-01",
+        }
+
+        if branch in {"4/u", "4/o", "4/ke"}:
+            references[code]["earlier_amendment"] = {
+                "document": "amendment-r06-20240430-0430-1.pdf",
+                "pdf_page": 3, "effective_from": "2024-06-01",
+            }
+
+    after = {table: Counter(counts) for table, counts in previous["after"].items()}
+    rows = {}
+    for table, base_rows in previous["rows"].items():
+        rows[table] = []
+        for row in base_rows:
+            if row["classification"] != UNKNOWN:
+                continue
+            detail = {**row, "reference_reviews": {
+                code: references[code] for code in row["codes"] if code in references
+            }}
+            if detail["reference_reviews"]:
+                if table == "frequency" and (row["unit"], row["limit"], row["special"]) == ("53", 1, False):
+                    reference = references[row["codes"][0]]
+                    detail.update(evidence(
+                        f"notice/D004-2/paragraph/1 {reference['clause']}",
+                        {"notice": [335], reference["document"]: [reference["pdf_page"]],
+                         "guide": [32]},
+                        "D004Tumor.geneRule",
+                        "患者当たりのコード別上限と、対象検査・目的・確認済み患者履歴に基づく一回を比較"))
+                    after[table][UNKNOWN] -= 1
+                    after[table][DIFFERENCE] += 1
+                elif table == "exclusion_month":
+                    detail["reason"] = "準用枝は確認済み・同月背反の根拠条項未特定"
+            rows[table].append(detail)
+    mapping = audit["mapping_by_code"]
+    mapped_before = sum(entry["lean"] is not None for entry in mapping.values())
+    unresolved_references = sum(entry["reason_type"] == "準用の由来・項目未確定"
+                                for entry in mapping.values())
+    return {
+        "code_correspondence": {
+            "total": len(mapping), "mapped_before": mapped_before,
+            "mapped_after": mapped_before + len(references),
+            "unresolved_references_before": unresolved_references,
+            "unresolved_references_after": unresolved_references - len(references),
+        },
+        "as_of": previous["as_of"], "master_source": previous["master_source"],
+        "table_source": previous["table_source"], "before": previous["after"], "after": after,
+        "references": references, "rows": rows,
+        "remaining": {table: Counter(row["reason"] for row in items if row["classification"] == UNKNOWN)
+                      for table, items in rows.items()},
+    }
+
+
+D004_2_BRANCHES = {
+    "2/ki": ("drugAid", "2500.00", "amendment-20260430-replacement-20260518.pdf", 10),
+    "4/u": ("complex", "5000.00", "ika-notification-20261007.pdf", 336),
+    "4/e": ("complex", "5000.00", "amendment-20260529-0529-2.pdf", 3),
+    "4/o": ("complex", "5000.00", "ika-notification-20261007.pdf", 336),
+    "4/ke": ("complex", "5000.00", "ika-notification-20261007.pdf", 336),
+    "4/ko": ("complex", "5000.00", "amendment-20260430-replacement-20260518.pdf", 10),
+}
+
+
+def main():
+    import hashlib
+
+    from tools.fee_inventory import write_local
+    from tools.fee_ledger import read_index
+    from tools.pdf_sources import LOCAL, R08_SUPPLEMENTARY_DOWNLOADS, read_downloads
+
+    sources = []
+    for group in R08_SUPPLEMENTARY_DOWNLOADS:
+        for source in read_downloads(group):
+            data = (LOCAL / "mhlw/r08" / group / source["path"]).read_bytes()
+            if len(data) != source["bytes"] or hashlib.sha256(data).hexdigest() != source["sha256"]:
+                raise ValueError(f"追加資料が登録版と異なります: {source['path']}")
+            sources.append(source)
+    previous = read_index("3a-5h-reclassification.json")
+    audit = read_index("specimen-external-audit.json")
+    reviewed = read_index("3a-5i-reference-inputs.json")
+    if reviewed["as_of"] != previous["as_of"]:
+        raise ValueError("準用レビュー入力の基準日が異なります")
+    report = review_d004_2_references(previous, audit, reviewed["d004_2"])
+    report["supplementary_sources"] = sources
+    print(write_local(report, name="3a-5i-reclassification.json"))
+
+
+if __name__ == "__main__":
+    main()
