@@ -184,7 +184,7 @@ def antibodyMethod : Rule Context Unit :=
   ⟨"notice/D013/paragraph/2", notice 2, fun c _ => c.item = .hbsAntibodySemi →
     ∃ m ∈ commonMethods, c.method = some m⟩
 
-private def screeningItems : List Item := [.hbsAntigen, .hbsAntibody, .hbcAntibody]
+def screeningItems : List Item := [.hbsAntigen, .hbsAntibody, .hbcAntibody]
 
 def reactivationScreen : Rule Context Unit :=
   ⟨"notice/D013/paragraph/3", notice 3, fun c _ => c.item ∈ screeningItems →
@@ -361,6 +361,46 @@ theorem single_choice_of_checked (a b : Item) (c : Context) (rows : List (Perfor
     (checked : ∀ r ∈ rows, ((c.item = a ∧ r.item = b) ∨ (c.item = b ∧ r.item = a)) →
       c.performance.simultaneousWith r = some false) : SingleChoice a b c :=
   fun _ opposite => ⟨rows, listed, fun r hr eq => checked r hr (eq.symm ▸ opposite)⟩
+
+/-- 三検査の同時測定が確認された経路。照会は患者通算で当日までを覆う。 -/
+def checkedReactivation (c : Context) :
+    Option { _value : Unit // reactivationScreen.holds c () } := do
+  if notScreening : c.item ∉ screeningItems then
+    return ⟨(), fun member => False.elim (notScreening member)⟩
+  else if h : c.reactorScreenBeforeTreatment = some false then
+    return ⟨(), fun _ => Or.inl h⟩
+  else
+    match recordsEq : c.simultaneousLocal, historyEq : c.priorClaims with
+    | some records, some history =>
+      let related := fun e : Performance Item => e.item ∈ screeningItems →
+        (c.performance.simultaneousWith e).isSome = true
+      let present := fun i : Item => records.any fun e =>
+        e.item == i && c.performance.simultaneousWith e == some true
+      haveI (e : Performance Item) : Decidable (related e) := by unfold related; infer_instance
+      haveI := List.decidableBAll related records
+      if h : c.reactorScreenBeforeTreatment = some true ∧ c.performance.simultaneous.isSome = true ∧
+          (∀ e ∈ records, related e) ∧
+          (screeningItems.all fun i => i == c.item || present i) = true ∧
+          count history ⟨c.performance.site.patient, none, Period.through c.performance.site.date⟩
+            (· == c.item) = some 0 then
+        return ⟨(), fun _ => Or.inr ⟨h.1, records, recordsEq, h.2.1, h.2.2.1,
+          fun _ => ⟨history, historyEq, h.2.2.2.2⟩⟩⟩
+      else none
+    | _, _ => none
+
+theorem daily_eligible_with_screen (c : Context)
+    (item : c.item ∈ [.hbsAntigen, .hbsAntibody, .hbeAntigen, .hbeAntibody, .hcvAntibody,
+      .hbcAntibody, .hbcIgM, .haAntibody, .haIgM])
+    (screen : reactivationScreen.holds c ())
+    (hb : SingleChoice .hbcAntibody .hbcIgM c) (ha : SingleChoice .haAntibody .haIgM c) :
+    Eligible c := by
+  unfold Eligible
+  simp only [eligibilityRules, satisfies_cons, satisfies_nil, and_true, antigenMethod,
+    antibodyMethod, coreMethod, hbCoreChoice, haChoice, serotype,
+    coreRelatedAntigen, genotype]
+  refine ⟨?_, ?_, screen, ⟨?_, ?_⟩, hb, ha, ?_, ?_, ?_⟩ <;>
+    generalize eq : c.item = i at item ⊢
+  all_goals cases i <;> simp_all
 
 theorem daily_eligible (c : Context)
     (item : c.item ∈ [.hbeAntigen, .hbeAntibody, .hcvAntibody, .hbcAntibody, .hbcIgM,

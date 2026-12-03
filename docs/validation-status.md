@@ -526,3 +526,7 @@ ALP・皮膚抗体・電気泳動とL鎖で、一件選択の読みを固定し�
 ### 工程3a-4x
 
 基準診療日2026-10-22の外来。HbA1cは糖代謝3検査の暦月内共通選択から、ナトリウム・クロールとカリウムは独立実施の確認から、実施料・判断料・迅速加算の候補へ接続した。指定42件の経路を確認し、`determines`、`determines_with_bundle_points`、`scope_all_bundle_points` と131群の検査を維持した。血液ガス分析本体、一般例外とクロザピン例外が重なる場合の追加枠、D003・D015の定性枝の指定範囲は残る。[項目別の到達](specimen-cross-division-inventory.md#工程3a-4x)・[原文確認範囲](source-register.md#工程3a-4xの糖代謝検査と電解質)
+
+### 工程3a-4y
+
+基準診療日2026-10-22の外来。D400は未確定の日次枠を `d400Reading` で受け、確認した読みの採取内訳を日次の `determines` と `determines_with_bundle_points` に渡す。最小の混在合成日では本体46・40・6点。読み未確認と乳幼児加算を含む混在は保留する。D013通知(3)の該当時は、三検査の同時測定と履歴の確認範囲・既算定回数を検査して `Eligible` を導く。 `scope_hepatitis_bundle_points` と `scope_all_bundle_points` を維持し、合成日で通知(3)の該当、非該当、未確認と他機関での既算定を検査した。[到達と残件](specimen-cross-division-inventory.md#工程3a-4y)・[原文確認範囲](source-register.md#工程3a-4yのd400とd013通知3)

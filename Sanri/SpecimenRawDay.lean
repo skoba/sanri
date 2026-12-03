@@ -59,7 +59,7 @@ def Item.supported : Item → Bool
   | .alpPag | .geneticDisease _ => true
   | .tumorMarker i => [4, 5, 13].contains i.number && i.variant == 0
   | .rhFactor _ => true
-  | .hepatitis i => [D013.Item.hbeAntigen, .hbeAntibody, .hcvAntibody,
+  | .hepatitis i => [D013.Item.hbsAntigen, .hbsAntibody, .hbeAntigen, .hbeAntibody, .hcvAntibody,
       .hbcAntibody, .hbcIgM, .haAntibody, .haIgM].contains i
   | .specificIge _ => true
   | .viralTiter t => [D012.Target.rubella, .measles, .mumps, .cytomegalovirus].contains t
@@ -169,6 +169,7 @@ structure Input where
   rows : List (Performance Item)
   collections : List SpecimenCollection.Context
   collectionHistoryConfirmed : Bool
+  d400Reading : Option SpecimenCollection.D400Reading := none
   eligible : Nat → Option Bool
   chemistryFacts : Nat → BloodChemistry.Draw
   /-- 実施IDごとの確認。同じ採血・同時実施でも血液ガス分析の構成測定とは限らない。 -/
@@ -178,9 +179,12 @@ structure Input where
   ketoneReading : Option CotestReading := none
   /-- D013注の件数に併施選択で除外した実施を含めるか。 -/
   hepatitisCountReading : Option HepatitisCountReading := none
-  /-- 採用したHBc抗体についてD013(3)の治療前スクリーニングに当たるか。
-  この日次経路では確認済みの非該当を扱う。 -/
+  /-- D013(3)の対象治療、治療開始前、再活性化確認という目的の外部確認。 -/
   hepatitisReactivation : Nat → Option Bool := fun _ => none
+  /-- 当該実施の同時測定に関係する全記録を rows に収録したことの外部確認。 -/
+  hepatitisScreenSurveyConfirmed : Nat → Option Bool := fun _ => none
+  /-- 現在評価する候補を含まない、患者通算の算定履歴。 -/
+  hepatitisScreenClaims : Option (ClaimHistory D013.Item) := none
   coverage : SpecimenJudgment.Test → SpecimenJudgment.IncludedTest
   excludedJudgmentCandidate : Option Bool
   /-- 当日の実施IDに対応する確認済みの加算条件。none は候補なしを確認済み。 -/
@@ -518,6 +522,8 @@ private def Input.chemistryGroups (c : Input) (reading : Option CotestReading)
     groupProjection group existing
 
 def hepatitisKey : D013.Item → String
+  | .hbsAntigen => "hbsAntigen"
+  | .hbsAntibody => "hbsAntibody"
   | .hbcAntibody => "hbcAntibody"
   | .hbcIgM => "hbcIgM"
   | .haAntibody => "haAntibody"
@@ -1911,29 +1917,31 @@ private def hepatitisCountable (g : D013.DrawGroup) : Option { _value : Unit // 
     return ⟨(), (fun eq => h.1 (congrArg List.length eq)), h.2.1, h.2.2⟩
   else none
 
-private def hepatitisRetained (c : Input) (rows : List (Performance D013.Item))
-    (p : Performance D013.Item) : Option { ctx : D013.Context // D013.Eligible ctx } := do
-  let ctx : D013.Context :=
-    { performance := p, reactorScreenBeforeTreatment := c.hepatitisReactivation p.id,
-      otherPayableLocal := some rows }
-  let checked := fun (a b : D013.Item) (r : Performance D013.Item) =>
-    ((ctx.item = a ∧ r.item = b) ∨ (ctx.item = b ∧ r.item = a)) →
-      p.simultaneousWith r = some false
-  haveI (a b : D013.Item) := List.decidableBAll (checked a b) rows
-  if h : ctx.item ∈ [.hbeAntigen, .hbeAntibody, .hcvAntibody, .hbcAntibody, .hbcIgM,
-        .haAntibody, .haIgM] ∧
-      (ctx.item = .hbcAntibody → ctx.reactorScreenBeforeTreatment = some false) ∧
-      (∀ r ∈ rows, checked .hbcAntibody .hbcIgM r) ∧
-      (∀ r ∈ rows, checked .haAntibody .haIgM r) then
-    return ⟨ctx, D013.daily_eligible ctx h.1 h.2.1
-      (D013.single_choice_of_checked _ _ _ rows rfl h.2.2.1)
-      (D013.single_choice_of_checked _ _ _ rows rfl h.2.2.2)⟩
-  else none
-
 private def hepatitisPerformance (p : Performance Item) : Option (Performance D013.Item) :=
   match p.item with
   | .hepatitis i => some { p with item := i }
   | _ => none
+
+private def hepatitisRetained (c : Input) (rows : List (Performance D013.Item))
+    (p : Performance D013.Item) : Option { ctx : D013.Context // D013.Eligible ctx } := do
+  let ctx : D013.Context :=
+    { performance := p, reactorScreenBeforeTreatment := c.hepatitisReactivation p.id,
+      simultaneousLocal := if c.hepatitisScreenSurveyConfirmed p.id == some true then
+        some (c.rows.filterMap hepatitisPerformance) else none,
+      priorClaims := c.hepatitisScreenClaims, otherPayableLocal := some rows }
+  let checked := fun (a b : D013.Item) (r : Performance D013.Item) =>
+    ((ctx.item = a ∧ r.item = b) ∨ (ctx.item = b ∧ r.item = a)) →
+      p.simultaneousWith r = some false
+  haveI (a b : D013.Item) := List.decidableBAll (checked a b) rows
+  if h : ctx.item ∈ [.hbsAntigen, .hbsAntibody, .hbeAntigen, .hbeAntibody, .hcvAntibody,
+        .hbcAntibody, .hbcIgM, .haAntibody, .haIgM] ∧
+      (∀ r ∈ rows, checked .hbcAntibody .hbcIgM r) ∧
+      (∀ r ∈ rows, checked .haAntibody .haIgM r) then do
+    let screen ← D013.checkedReactivation ctx
+    return ⟨ctx, D013.daily_eligible_with_screen ctx h.1 screen.property
+      (D013.single_choice_of_checked _ _ _ rows rfl h.2.1)
+      (D013.single_choice_of_checked _ _ _ rows rfl h.2.2)⟩
+  else none
 
 /-- 条項ごとの確認済みの併測単位に日次の共通採否を射影する。 -/
 private def Input.classCotest (c : Input) (choices : List GroupChoice)
@@ -2663,7 +2671,9 @@ private def Input.prepareFacts (c : Input) (choices : List GroupChoice) :
     Option (Day × PreparedExecution) := do
   let ids := c.rows.map Performance.id
   if decide (c.judgment.status ≠ .outpatient) ||
-      !c.collectionHistoryConfirmed || !c.validCollectionRows || c.collections.length > 1 ||
+      !c.collectionHistoryConfirmed || !c.validCollectionRows ||
+      (c.collections.length > 1 &&
+        !(SpecimenCollection.mixedD400 c.collections && c.d400Reading.isSome)) ||
       !c.collections.all (fun p => SpecimenCollection.isD400 p.item && !p.inpatient) ||
       !c.rows.all (fun p => p.item.supported && p.site == c.site &&
       c.eligible p.id == some true) || ids.eraseDups != ids || c.additions.site != c.site then none
@@ -2831,7 +2841,7 @@ structure Confirmed (day : Day) : Prop where
 def Input.Scope (c : Input) (selected : Option (List Nat)) : Prop :=
   c.Supported ∧ ∃ prep execution day,
     c.prepare selected = some (prep, execution) ∧
-    prep.withCollectionContexts c.dayCollections = some day ∧ Confirmed prep
+    prep.withCollectionContexts c.dayCollections c.d400Reading = some day ∧ Confirmed prep
 
 /-- 各包括成分の型付き群と点数は prepare と同じ計算から得られる。
 区分側に残る前提を満たす成分では、規則の解が存在して一意であり、射影は日次点数と一致する。 -/
@@ -2992,7 +3002,7 @@ theorem pending_bundle_coverage :
 
 def Input.Permits (c : Input) (selected : Option (List Nat)) (r : Breakdown) : Prop :=
   ∃ prep execution day, c.prepare selected = some (prep, execution) ∧
-    prep.withCollectionContexts c.dayCollections = some day ∧ day.Permits r
+    prep.withCollectionContexts c.dayCollections c.d400Reading = some day ∧ day.Permits r
 
 theorem bundle_coverage_of_scope (c : Input) (selected : Option (List Nat))
     (scope : c.Scope selected) {row : Performance Item} (member : row ∈ c.rows)
@@ -3208,16 +3218,21 @@ theorem allowed_finite (c : Input) :
 def Input.readingAlternatives (c : Input) : List Input := Id.run do
   let units := [none, some CotestReading.simultaneous, some .specimen, some .day]
   let counts := [none, some HepatitisCountReading.performed, some .retained]
+  let collectionReadings := if SpecimenCollection.mixedD400 c.dayCollections then
+      SpecimenCollection.d400Readings.map some ++ [none]
+    else [c.d400Reading]
   let mut alternatives := []
   for cholesterol in units do
     for protein in units do
       for ketone in units do
         for hepatitis in counts do
-          alternatives := { c with
-            cholesterolReading := cholesterol
-            proteinReading := protein
-            ketoneReading := ketone
-            hepatitisCountReading := hepatitis } :: alternatives
+          for d400 in collectionReadings do
+            alternatives := { c with
+              cholesterolReading := cholesterol
+              proteinReading := protein
+              ketoneReading := ketone
+              hepatitisCountReading := hepatitis
+              d400Reading := d400 } :: alternatives
   return alternatives
 
 def Input.AllowedReadings (c : Input) (r : Breakdown) : Prop :=
@@ -3245,7 +3260,7 @@ def Input.withoutAdditions (c : Input) (selected : Option (List Nat)) : Option B
   let (prep, execution) ← c.prepare selected
   if prep.additions.selection != .none then none else
     let judgment ← prep.judgment.points
-    let assessments ← SpecimenCollection.assessDay c.dayCollections
+    let assessments ← SpecimenCollection.assessDay c.dayCollections c.d400Reading
     let collection := assessments.filterMap fun a => (a.toCollection 0).map (·.scheduledPoints)
     let total := SpecimenOutpatientDay.assess ⟨prep.judgment.day.site, execution.sum, judgment, collection, 0, 0⟩
     return ⟨execution, collection, judgment, ⟨0, 0⟩, total⟩
@@ -3276,7 +3291,7 @@ theorem without_additions_sound (c : Input) (selected : Option (List Nat))
     · cases hj : prep.judgment.points with
       | none => simp [hp, ha, hj] at h
       | some judgment =>
-        cases hc : SpecimenCollection.assessDay c.dayCollections with
+        cases hc : SpecimenCollection.assessDay c.dayCollections c.d400Reading with
         | none => simp [hp, hc] at h
         | some assessments =>
           simp [hp, ha, hj, hc] at h
@@ -5528,6 +5543,55 @@ example :
     ({ day with rows := day.rows.map fun (row : Performance Item) =>
       if row.id = 93 then { row with simultaneous := none } else row }).prepare (some [93]) =
       none := by decide
+
+private def reactivationScreenDay : Input :=
+  let items : List D013.Item := [.hbsAntigen, .hbsAntibody, .hbcAntibody]
+  { base with
+    rows := items.zipIdx.map fun (item, id) =>
+      { id, site, item := .hepatitis item, draw := some 1, simultaneous := some 1 }
+    hepatitisReactivation := fun _ => some true
+    hepatitisScreenSurveyConfirmed := fun _ => some true
+    hepatitisScreenClaims := some ⟨⟨⟨site.patient, none, Period.through site.date⟩, []⟩, by simp⟩ }
+
+example := hepatitis_boundary reactivationScreenDay none 290 (by synthetic_scope) (by decide)
+
+example :
+    let day := reactivationScreenDay
+    let outsideScreening : Input := { day with
+      hepatitisReactivation := fun _ => some false
+      hepatitisScreenSurveyConfirmed := fun _ => none
+      hepatitisScreenClaims := none }
+    (outsideScreening.withoutAdditions none).map Breakdown.execution = some [290] ∧
+    ({ day with hepatitisReactivation := fun _ => none }).prepare none = none ∧
+    ({ day with hepatitisScreenSurveyConfirmed := fun _ => none }).prepare none = none ∧
+    ({ day with hepatitisScreenClaims := none }).prepare none = none := by decide
+
+example :
+    let day := reactivationScreenDay
+    let priorSite : Site := { site with institution := 10, date := ⟨⟨2026, 8⟩, ⟨0, by decide⟩⟩ }
+    let prior : Sanri.History.Claim D013.Item := ⟨99, priorSite, .hbcAntibody, none⟩
+    let history : ClaimHistory D013.Item :=
+      ⟨⟨⟨site.patient, none, Period.through site.date⟩, [prior]⟩, by simp⟩
+    let limitedHistory : ClaimHistory D013.Item := ⟨⟨site.monthScope, []⟩, by simp⟩
+    ({ day with hepatitisScreenClaims := some history }).prepare none = none ∧
+    ({ day with hepatitisScreenClaims := some limitedHistory }).prepare none = none ∧
+    ({ day with rows := day.rows.map fun (row : Performance Item) =>
+      if row.id == 0 then { row with simultaneous := some 2 } else row }).prepare none = none :=
+  by decide
+
+private def mixedCollectionDay (reading : SpecimenCollection.D400Reading) : Input :=
+  { mixedRawDay with
+    collections := [{ item := .venousBlood, ageYears := 40 }, { item := .otherBlood, ageYears := 40 }]
+    d400Reading := some reading }
+
+example :
+    let selected := some [20, 33, 70]
+    total (mixedCollectionDay .perItem) selected = some 1714 ∧
+    total (mixedCollectionDay (.perDivision .venous)) selected = some 1708 ∧
+    total (mixedCollectionDay (.perDivision .other)) selected = some 1674 := by decide
+
+example := determines_with_bundle_points (mixedCollectionDay .perItem) (some [20, 33, 70])
+  (by synthetic_scope)
 
 private def classBundlePoint? : DailyBundle → Option Nat
   | .classTiter g cotests assessed => some (DailyBundle.classTiter g cotests assessed).points

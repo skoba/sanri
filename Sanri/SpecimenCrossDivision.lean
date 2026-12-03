@@ -1968,13 +1968,15 @@ def Day.withCollectionAssessments (c : Day) (assessments : List SpecimenCollecti
         ⟨fun p => p = charge.scheduledPoints, charge.scheduledPoints, rfl, fun _ h => h⟩ }
 
 /-- 採取の算定済み履歴と適格性は既存評価の入力に保持する。 -/
-def Day.withCollectionContexts (c : Day) (collections : List SpecimenCollection.Context) :
+def Day.withCollectionContexts (c : Day) (collections : List SpecimenCollection.Context)
+    (reading : Option SpecimenCollection.D400Reading := none) :
     Option Day :=
-  (SpecimenCollection.assessDay collections).map c.withCollectionAssessments
+  (SpecimenCollection.assessDay collections reading).map c.withCollectionAssessments
 
 theorem day_determines_from_collection_contexts (c day : Day)
     (collections : List SpecimenCollection.Context)
-    (resolved : c.withCollectionContexts collections = some day)
+    {reading : Option SpecimenCollection.D400Reading}
+    (resolved : c.withCollectionContexts collections reading = some day)
     (site : c.additions.site = c.judgment.day.site)
     (judgment : c.judgment.Eligible)
     (emergency : c.additions.selection = .emergency →
@@ -1985,7 +1987,7 @@ theorem day_determines_from_collection_contexts (c day : Day)
       c.additions.priorRapidItems = some prior ∧ prior.Nodup ∧ prior.length ≤ 5 ∧
       c.additions.emergencyClaimed = some false) :
     ∃ r, day.Permits r ∧ ∀ other, day.Permits other → other = r := by
-  cases assessment : SpecimenCollection.assessDay collections with
+  cases assessment : SpecimenCollection.assessDay collections reading with
   | none => simp [Day.withCollectionContexts, assessment] at resolved
   | some assessments =>
     have hd : c.withCollectionAssessments assessments = day := by

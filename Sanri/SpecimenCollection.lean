@@ -1,3 +1,4 @@
+import Sanri.Logic
 import Sanri.Examinations
 
 namespace Sanri.MedicalFee.SpecimenCollection
@@ -226,12 +227,114 @@ private def dayStep (state : List Context × List Assessment) (original : Contex
   let charged := if a.notSeparate.isNone then state.1 ++ [c] else state.1
   some (charged, state.2 ++ [a])
 
-/-- 同一日・同一患者の一覧。異方式のＤ４００を含む日の本体点数は保留する。 -/
-def assessDay (contexts : List Context) : Option (List Assessment) := do
-  if mixedD400 contexts then none else
-    if conflictingLimitedCharges contexts then none else
-      let result ← contexts.foldlM dayStep ([], [])
-      some result.2
+inductive D400Method where
+  | venous | other
+  deriving DecidableEq, Repr
+
+def D400Method.item : D400Method → Item
+  | .venous => .venousBlood
+  | .other => .otherBlood
+
+inductive D400Reading where
+  | perItem
+  | perDivision (selected : D400Method)
+  deriving DecidableEq, Repr
+
+def d400Readings : List D400Reading :=
+  [.perItem, .perDivision .venous, .perDivision .other]
+
+/-- 混在日の比較は、加算年齢外で各実施が単独で別算定できる場合に限る。 -/
+private def mixedBaseOnly (c : Context) : Bool :=
+  !isD400 c.item || (decide (6 ≤ c.ageYears) &&
+    ((assess c).map fun a => a.notSeparate.isNone) == some true)
+
+private def keepForD400 (method : D400Method) (c : Context) : Bool :=
+  !isD400 c.item || c.item == method.item
+
+private def dayContexts (contexts : List Context) (reading : Option D400Reading) :
+    Option (List Context) :=
+  if mixedD400 contexts then
+    match reading with
+    | none => none
+    | some reading =>
+      if contexts.all mixedBaseOnly then
+        match reading with
+        | .perItem => some contexts
+        | .perDivision method => some (contexts.filter (keepForD400 method))
+      else none
+  else some contexts
+
+private def assessDayCore (contexts : List Context) : Option (List Assessment) := do
+  if conflictingLimitedCharges contexts then none else
+    let result ← contexts.foldlM dayStep ([], [])
+    some result.2
+
+/-- 同一日・同一患者の採取内訳。区分単位の読みでは採用方式も確認入力とする。 -/
+def assessDay (contexts : List Context) (reading : Option D400Reading := none) :
+    Option (List Assessment) :=
+  (dayContexts contexts reading).bind assessDayCore
+
+/-- 見出しと二つの項から得た日次枠の候補。採用方式の優先順位は規定しない。 -/
+def d400ReadingRule (reading : D400Reading) : Sanri.Logic.Rule (List Context) (List Assessment) :=
+  ⟨(match reading with
+    | .perItem => "reading/D400/per-item"
+    | .perDivision _ => "reading/D400/per-division"),
+    ⟨.manualInterpretation, "令和8年厚生労働省告示第69号・別表第一", "2026-06-01適用",
+      "PDF210頁 D400見出し・項1・2", .unchecked,
+      some "https://www.mhlw.go.jp/content/12400000/001686842.pdf#page=210"⟩,
+    fun contexts result =>
+      match reading with
+      | .perItem =>
+        (mixedD400 contexts = true → contexts.all mixedBaseOnly = true) ∧
+          assessDayCore contexts = some result
+      | .perDivision method =>
+        (mixedD400 contexts = true → contexts.all mixedBaseOnly = true) ∧
+          assessDayCore (if mixedD400 contexts then contexts.filter (keepForD400 method)
+            else contexts) = some result⟩
+
+theorem d400_reading_iff (contexts : List Context) (reading : D400Reading)
+    (result : List Assessment) :
+    (d400ReadingRule reading).holds contexts result ↔
+      assessDay contexts (some reading) = some result := by
+  cases reading <;> cases hm : mixedD400 contexts <;>
+    cases hb : contexts.all mixedBaseOnly <;>
+    simp [-List.all_eq_true, d400ReadingRule, assessDay, dayContexts, hm, hb]
+
+theorem d400_reading_determines {contexts : List Context} {reading : D400Reading}
+    {assessments : List Assessment} (resolved : assessDay contexts (some reading) = some assessments) :
+    Sanri.Logic.DeterminesAt [d400ReadingRule reading] contexts := by
+  refine ⟨⟨assessments, ?_⟩, ?_⟩
+  · intro rule member
+    simp only [List.mem_singleton] at member
+    subst rule
+    exact (d400_reading_iff _ _ _).mpr resolved
+  · intro a b ha hb
+    have ea := (d400_reading_iff contexts reading a).mp (ha _ (by simp))
+    have eb := (d400_reading_iff contexts reading b).mp (hb _ (by simp))
+    exact Option.some.inj (ea.symm.trans eb)
+
+/-- 各読みで確定した本体点数を有限リストに列挙する。対象外の採取も本体の合計に含む。 -/
+def dayBasePointAlternatives (contexts : List Context) : List Nat :=
+  d400Readings.filterMap fun reading =>
+    (assessDay contexts (some reading)).map fun rows => (rows.map Assessment.base).sum
+
+theorem day_base_points_iff (contexts : List Context) (points : Nat) :
+    points ∈ dayBasePointAlternatives contexts ↔
+      ∃ reading : D400Reading, (assessDay contexts (some reading)).map
+        (fun rows => (rows.map Assessment.base).sum) = some points := by
+  simp only [dayBasePointAlternatives, List.mem_filterMap]
+  constructor
+  · rintro ⟨reading, _, result⟩
+    exact ⟨reading, result⟩
+  · rintro ⟨reading, result⟩
+    refine ⟨reading, ?_, result⟩
+    cases reading with
+    | perItem => decide
+    | perDivision method => cases method <;> decide
+
+theorem assessDay_single_method {contexts : List Context} (reading : Option D400Reading)
+    (single : mixedD400 contexts = false) : assessDay contexts reading = assessDay contexts := by
+  simp [assessDay, dayContexts, single]
 
 theorem mixedD400_perm {xs ys : List Context} (h : xs.Perm ys) :
     mixedD400 xs = mixedD400 ys := by
@@ -241,7 +344,7 @@ theorem mixedD400_perm {xs ys : List Context} (h : xs.Perm ys) :
 theorem assessDay_mixed_perm {xs ys : List Context} (h : xs.Perm ys)
     (mixed : mixedD400 xs = true) : assessDay xs = none ∧ assessDay ys = none := by
   have mixed' : mixedD400 ys = true := (mixedD400_perm h).symm.trans mixed
-  simp [assessDay, mixed, mixed']
+  simp [assessDay, dayContexts, mixed, mixed']
 
 private theorem conflictingLimitedCharges_perm {xs ys : List Context} (h : xs.Perm ys) :
     conflictingLimitedCharges xs = conflictingLimitedCharges ys := by
@@ -256,7 +359,7 @@ theorem assessDay_conflicting_perm {xs ys : List Context} (h : xs.Perm ys)
     assessDay xs = none ∧ assessDay ys = none := by
   have conflict' : conflictingLimitedCharges ys = true :=
     (conflictingLimitedCharges_perm h).symm.trans conflict
-  simp [assessDay, conflict, conflict']
+  simp [assessDay, dayContexts, assessDayCore, conflict, conflict']
 
 /-- 前の実施が日次・一連の枠を共有しない場合、単独評価と等しい。 -/
 private theorem assess_with_unrelated_charges (charged : List Context) (original : Context)
@@ -371,15 +474,15 @@ theorem assessDay_perm_of_distinct_frames {xs ys : List Context} {assessments : 
     · simp [sameLimitedFrame, Ne.symm item]
   have sepY := (h.pairwise_iff symmetric).mp separate
   have mixed : mixedD400 xs = false := by
-    cases eh : mixedD400 xs <;> simp_all [assessDay]
+    cases eh : mixedD400 xs <;> simp_all [assessDay, dayContexts, assessDayCore]
   have conflict : conflictingLimitedCharges xs = false := by
-    cases eh : conflictingLimitedCharges xs <;> simp_all [assessDay]
+    cases eh : conflictingLimitedCharges xs <;> simp_all [assessDay, dayContexts, assessDayCore]
   have evaluation (rows : List Context) (distinct : rows.Pairwise (fun a b => sameLimitedFrame a b = false))
       (m : mixedD400 rows = false) (c : conflictingLimitedCharges rows = false) :
       assessDay rows = rows.mapM assess := by
     have fold := fold_distinct_frames rows [] [] distinct (by simp)
     cases hf : rows.foldlM dayStep ([], []) <;> cases hm : rows.mapM assess <;>
-      simp_all [assessDay]
+      simp_all [assessDay, dayContexts, assessDayCore]
   rw [evaluation xs separate mixed conflict] at ok
   rw [evaluation ys sepY ((mixedD400_perm h).symm.trans mixed)
     ((conflictingLimitedCharges_perm h).symm.trans conflict)]
@@ -454,9 +557,10 @@ private theorem repeat_result {rows : List Context} (result : Assessment)
     have step : dayStep ([], []) a = some ([a], [result]) := by
       unfold dayStep
       simp [ha, billable]
-    unfold assessDay
-    simp only [mixed, conflicts, Bool.false_eq_true, ↓reduceIte, List.foldlM_cons, step]
+    unfold assessDay dayContexts assessDayCore
+    simp only [mixed, Bool.false_eq_true, ↓reduceIte]
     simp only [bind, Option.bind]
+    simp only [conflicts, Bool.false_eq_true, ↓reduceIte, List.foldlM_cons, step]
     change (do let out ← rest.foldlM dayStep ([a], [result]); some out.2) = _
     rw [repeat_tail a rest [result] result billable
       (fun b hb => ⟨frame a (by simp) b (by simp [hb]), solo b (by simp [hb])⟩)]
@@ -471,9 +575,9 @@ theorem assessDay_perm_of_repeated_frame {xs ys : List Context} {assessments : L
     assessDay ys = some assessments := by
   obtain ⟨result, billable, solo⟩ := solo
   have mixed : mixedD400 xs = false := by
-    cases eh : mixedD400 xs <;> simp_all [assessDay]
+    cases eh : mixedD400 xs <;> simp_all [assessDay, dayContexts, assessDayCore]
   have conflict : conflictingLimitedCharges xs = false := by
-    cases eh : conflictingLimitedCharges xs <;> simp_all [assessDay]
+    cases eh : conflictingLimitedCharges xs <;> simp_all [assessDay, dayContexts, assessDayCore]
   rw [repeat_result result mixed conflict solo billable frame] at ok
   rw [repeat_result result ((mixedD400_perm perm).symm.trans mixed)
     ((conflictingLimitedCharges_perm perm).symm.trans conflict)
@@ -745,39 +849,70 @@ private theorem dayAssessments_perm {xs ys : List Context} (p : xs.Perm ys)
     obtain ⟨other, result', hout⟩ := ih₂ comp seen hseen result
     exact ⟨other, result', hmid.trans hout⟩
 
-/-- 成功する採取日では、並べ替えても内訳の多重集合が等しい。 -/
-theorem assessDay_perm {xs ys : List Context} {out : List Assessment}
-    (p : xs.Perm ys) (ok : assessDay xs = some out) :
-    ∃ other, assessDay ys = some other ∧ out.Perm other := by
-  have mixed : mixedD400 xs = false := by
-    cases h : mixedD400 xs <;> simp_all [assessDay]
+private theorem assessDayCore_perm {xs ys : List Context} {out : List Assessment}
+    (p : xs.Perm ys) (ok : assessDayCore xs = some out) :
+    ∃ other, assessDayCore ys = some other ∧ out.Perm other := by
   have conflict : conflictingLimitedCharges xs = false := by
-    cases h : conflictingLimitedCharges xs <;> simp_all [assessDay]
+    cases h : conflictingLimitedCharges xs <;> simp_all [assessDayCore]
   have comp : compatibleCharges xs := by
     intro a ha b hb
     exact Bool.eq_false_iff.mpr (List.any_eq_false.mp
       (Bool.eq_false_iff.mpr (List.any_eq_false.mp conflict a ha)) b hb)
-  have eval (rows : List Context) (m : mixedD400 rows = false)
-      (c : conflictingLimitedCharges rows = false) :
-      assessDay rows = dayAssessments (fun _ => false) rows := by
+  have eval (rows : List Context) (c : conflictingLimitedCharges rows = false) :
+      assessDayCore rows = dayAssessments (fun _ => false) rows := by
     have proj := day_fold_projection rows [] []
     have empty : seenFrame [] = fun _ => false := rfl
     rw [empty] at proj
     cases hf : rows.foldlM dayStep ([], []) <;>
       cases ht : dayAssessments (fun _ => false) rows <;>
-      simp_all [assessDay]
-  rw [eval xs mixed conflict] at ok
-  rw [eval ys ((mixedD400_perm p).symm.trans mixed)
-    ((conflictingLimitedCharges_perm p).symm.trans conflict)]
+      simp_all [assessDayCore]
+  rw [eval xs conflict] at ok
+  rw [eval ys ((conflictingLimitedCharges_perm p).symm.trans conflict)]
   exact dayAssessments_perm p comp _ (fun _ _ _ => rfl) ok
 
+private theorem dayContexts_perm {xs ys accepted : List Context} (p : xs.Perm ys)
+    (reading : Option D400Reading) (ok : dayContexts xs reading = some accepted) :
+    ∃ other, dayContexts ys reading = some other ∧ accepted.Perm other := by
+  have mixed := mixedD400_perm p
+  have base := p.all_eq (f := mixedBaseOnly)
+  cases hx : mixedD400 xs
+  · have hy := mixed.symm.trans hx
+    simp [dayContexts, hx] at ok
+    subst accepted
+    exact ⟨ys, by simp [dayContexts, hy], p⟩
+  · have hy := mixed.symm.trans hx
+    cases reading with
+    | none => simp [dayContexts, hx] at ok
+    | some reading =>
+      cases hbase : xs.all mixedBaseOnly
+      · simp [dayContexts, hx, hbase] at ok
+      · have hbase' := base.symm.trans hbase
+        cases reading with
+        | perItem =>
+          simp [dayContexts, hx, hbase] at ok
+          subst accepted
+          exact ⟨ys, by simp [dayContexts, hy, hbase'], p⟩
+        | perDivision method =>
+          simp [dayContexts, hx, hbase] at ok
+          subst accepted
+          exact ⟨_, by simp [dayContexts, hy, hbase'], p.filter _⟩
+
+/-- 成功する採取日では、読みを固定して並べ替えても内訳の多重集合が等しい。 -/
+theorem assessDay_perm {xs ys : List Context} {out : List Assessment}
+    {reading : Option D400Reading} (p : xs.Perm ys) (ok : assessDay xs reading = some out) :
+    ∃ other, assessDay ys reading = some other ∧ out.Perm other := by
+  obtain ⟨rows, accepted, result⟩ := Option.bind_eq_some_iff.mp ok
+  obtain ⟨otherRows, accepted', perm⟩ := dayContexts_perm p reading accepted
+  obtain ⟨other, assessed, outPerm⟩ := assessDayCore_perm perm result
+  exact ⟨other, by simp [assessDay, accepted', assessed], outPerm⟩
+
 /-- 採取の内訳の多重集合が等しいので、合計点も等しい。 -/
-theorem assessDay_total_perm {xs ys : List Context} (p : xs.Perm ys) :
-    (assessDay xs).map (fun rows => (rows.map Assessment.total).sum) =
-      (assessDay ys).map (fun rows => (rows.map Assessment.total).sum) := by
-  cases hx : assessDay xs with
+theorem assessDay_total_perm {xs ys : List Context} {reading : Option D400Reading} (p : xs.Perm ys) :
+    (assessDay xs reading).map (fun rows => (rows.map Assessment.total).sum) =
+      (assessDay ys reading).map (fun rows => (rows.map Assessment.total).sum) := by
+  cases hx : assessDay xs reading with
   | none =>
-    cases hy : assessDay ys with
+    cases hy : assessDay ys reading with
     | none => rfl
     | some other =>
       obtain ⟨_, eq, _⟩ := assessDay_perm p.symm hy
@@ -852,6 +987,44 @@ example : points { req .pleuralAsciticFluid with ageYears := 5 } = some 280 := b
 example : points { req .anteriorChamberFluid with ageYears := 5 } = some 594 := by decide
 example : points { req .adrenalVenousSampling with ageYears := 5, filmPoints := 25 } = some 5825 := by decide
 example : points { req .gastricDuodenalFluid with seriesAlreadyClaimed := true } = some 0 := by decide
+private def adultMixedD400 : List Context := [req .venousBlood, req .otherBlood]
+
+/-- 両方式を一回ずつ実施した最小の合成日における日次本体点数の集合。 -/
+theorem adult_mixed_d400_points (points : Nat) :
+    (∃ reading : D400Reading, (assessDay adultMixedD400 (some reading)).map
+      (fun rows => (rows.map Assessment.base).sum) = some points) ↔
+      points = 46 ∨ points = 40 ∨ points = 6 := by
+  constructor
+  · rintro ⟨reading, h⟩
+    cases reading with
+    | perItem => exact Or.inl (Option.some.inj h).symm
+    | perDivision method =>
+      cases method
+      · exact Or.inr (Or.inl (Option.some.inj h).symm)
+      · exact Or.inr (Or.inr (Option.some.inj h).symm)
+  · rintro (rfl | rfl | rfl)
+    · exact ⟨.perItem, rfl⟩
+    · exact ⟨.perDivision .venous, rfl⟩
+    · exact ⟨.perDivision .other, rfl⟩
+
+example (reading : D400Reading) :
+    Sanri.Logic.DeterminesAt [d400ReadingRule reading] adultMixedD400 := by
+  cases reading with
+  | perItem => exact d400_reading_determines rfl
+  | perDivision method => cases method <;> exact d400_reading_determines rfl
+
+example (reading : D400Reading) :
+    ((assessDay [req .venousBlood] (some reading)).map (fun rows =>
+      (rows.map Assessment.total).sum)) = some 40 ∧
+    ((assessDay [req .otherBlood] (some reading)).map (fun rows =>
+      (rows.map Assessment.total).sum)) = some 6 := by
+  rw [assessDay_single_method (contexts := [req .venousBlood]) _ rfl,
+    assessDay_single_method (contexts := [req .otherBlood]) _ rfl]
+  decide
+
+example : assessDay [{ req .venousBlood with ageYears := 5 },
+    { req .otherBlood with ageYears := 5 }] (some .perItem) = none := by decide
+
 example : assessDay [req .venousBlood, req .otherBlood] = none := by decide
 example :
     let a := req .arterialBlood
