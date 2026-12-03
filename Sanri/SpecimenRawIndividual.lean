@@ -6,6 +6,23 @@ namespace Sanri.MedicalFee.SpecimenRawDay
 
 open Sanri.History Sanri.Logic
 
+/-- 同一患者・医療機関の一暦月における、三検査の確認済み全実施と算定案。 -/
+structure GlycemicMonth where
+  patient : Nat
+  institution : Nat
+  month : Sanri.History.Month
+  history : GlycemicTests.Month
+  selection : GlycemicTests.Selection
+  deriving DecidableEq
+
+def GlycemicMonth.covers (m : GlycemicMonth) (site : Site) : Bool :=
+  m.patient == site.patient && m.institution == site.institution && m.month == site.date.month
+
+def GlycemicMonth.agrees (a b : GlycemicMonth) : Bool :=
+  a.patient == b.patient && a.institution == b.institution && a.month == b.month &&
+    a.selection == b.selection && a.history.exception == b.history.exception &&
+    a.history.performed.isPerm b.history.performed
+
 /-- 区分別評価を通過した個別実施。包括・併施の適用範囲は日次側で確認する。 -/
 structure Individual where
   private mk ::
@@ -16,6 +33,7 @@ structure Individual where
       m.assessment.points = points } := none
   selectionKey : Option SpecimenSelectionInventory.ItemKey := none
   rapidListed : Option Bool := none
+  glycemic : Option (GlycemicMonth × Bool) := none
 
 namespace Individual
 
@@ -25,7 +43,7 @@ def plasmaPanelItem (i : Individual) : Option D006PlasmaPanel.DrawItem :=
 private def fromRule {Context Result Item : Type} (row : Performance Item)
     (test : SpecimenJudgment.Test) (ctx : Context) (rules : List (Rule Context Result))
     (result : Result) (project : Result → Nat) (_ : Satisfies rules ctx result) : Individual :=
-  ⟨{ row with item := test }, project result, none, none, none⟩
+  ⟨{ row with item := test }, project result, none, none, none, none⟩
 
 def d006_2 (c : D006Leukemia.D006_2.Context) (row : Performance Unit) (ordinary : SpecimenJudgment.Category)
     (eligible : D006Leukemia.D006_2.Eligible c) (_site : row.site = c.site) : Individual :=
@@ -397,13 +415,13 @@ def d023 (c : D023.OutpatientInput) (row : Performance D023.OutpatientTest)
   let key := match row.item with
     | .groupStrep _ => some ("D023", "groupAStrep")
     | item => (dnaSelectionKey item).map ("D023", ·)
-  ⟨{ row with item := c.test.judgmentTest }, c.points, none, key, none⟩
+  ⟨{ row with item := c.test.judgmentTest }, c.points, none, key, none, none⟩
 
 def d023Reference (a : D023References.Assessment) (row : Performance Unit) (p : Nat)
     (_valid : a.Valid) (_id : a.legacy.1 = row.id)
     (_anchor : ∀ c, a = .mycobacteria c → c.performance = row)
     (_rate : a.legacy.2.points = some p) : Individual :=
-  ⟨{ row with item := a.legacy.2.judgmentTest }, p, none, none, none⟩
+  ⟨{ row with item := a.legacy.2.judgmentTest }, p, none, none, none, none⟩
 
 def d001 (c : D001.Context) (p : Nat) (_eligible : D001.Eligible c)
     (rate : Satisfies D001.rules c p) : Individual :=
@@ -418,6 +436,35 @@ def d003 (c : D003.Context) (p : Nat) (rate : Satisfies D003.rules c p) : Indivi
 def glycatedAlbuminTest : SpecimenJudgment.Test :=
   { (D007.Item.judgmentTest ⟨.glycemic, .glycatedAlbumin⟩) with variant := 1 }
 
+def hemoglobinA1cTest : SpecimenJudgment.Test :=
+  BloodMorphology.Item.hemoglobinA1c.judgmentTest false
+
+def anhydroglucitolTest : SpecimenJudgment.Test :=
+  { (D007.Item.judgmentTest ⟨.glycemic, .anhydroglucitol⟩) with variant := 1 }
+
+def isGlycemicTest (test : SpecimenJudgment.Test) : Bool :=
+  [hemoglobinA1cTest, glycatedAlbuminTest, anhydroglucitolTest].contains test
+
+/-- 実施ID・測定法を履歴と照合し、主検査又は例外の追加検査かを保持する。 -/
+def assessGlycemic (row : Performance GlycemicTests.Item) (month : GlycemicMonth) :
+    Option Individual := do
+  let entry ← month.history.find row.id
+  if !month.covers row.site || entry.item != row.item ||
+      row.item.methodAllowed != some true then none else
+    match GlycemicTests.assess (some month.history) month.selection with
+    | .resolved principal additional =>
+      let (test, key) := match row.item with
+        | .a1c => (hemoglobinA1cTest, ("D005", "hemoglobinA1c"))
+        | .glycatedAlbumin _ => (glycatedAlbuminTest, ("D007", "glycatedAlbumin"))
+        | .anhydroglucitol => (anhydroglucitolTest, ("D007", "anhydroglucitol"))
+      let selected := principal.id == row.id || additional.any (·.id == row.id)
+      return ⟨{ row with item := test }, row.item.points, none, some key,
+        some (SpecimenRapidDesignation.glycemic row.item), some (month, selected)⟩
+    | _ => none
+
+def hemoglobinA1c (row : Performance Unit) (month : GlycemicMonth) : Option Individual :=
+  assessGlycemic { row with item := .a1c } month
+
 /-- 月内の主検査として確認済みのグリコアルブミン一件を個別評価に渡す。
 例外の追加検査を含む算定案はこの構成子の対象外。 -/
 def glycatedAlbumin (row : Performance GlycemicTests.AlbuminMethod)
@@ -429,7 +476,8 @@ def glycatedAlbumin (row : Performance GlycemicTests.AlbuminMethod)
       (by simp only [satisfies_cons, satisfies_nil, and_true];
           exact ⟨⟨row.id, item⟩, none, selected, rfl⟩) with
     selectionKey := some ("D007", "glycatedAlbumin")
-    rapidListed := some (SpecimenRapidDesignation.glycemic item) }
+    rapidListed := some (SpecimenRapidDesignation.glycemic item)
+    glycemic := some (⟨row.site.patient, row.site.institution, row.site.date.month, month, selection⟩, true) }
 
 example (row : Performance GlycemicTests.AlbuminMethod)
     (month : GlycemicTests.Month) (selection : GlycemicTests.Selection)

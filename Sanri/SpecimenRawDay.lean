@@ -51,7 +51,7 @@ def Item.supported : Item → Bool
       .totalProtein, .albumin, .gammaGT, .calcium, .ionizedCalcium,
       .uibcColorimetric, .tibcColorimetric, .hdlCholesterol, .ldlCholesterol,
       .totalCholesterol, .proteinFractionation, .totalBilirubin, .alp, .cholinesterase,
-      .triglycerides, .ld, .ck].contains i
+      .triglycerides, .ld, .ck, .sodium, .chloride, .potassium].contains i
   | .ketone i => [.ketoneBodies, .ketoneFractions].contains i
   | .coagulation i => [D006.Item.antithrombinActivity, .pic, .dDimer,
       .tat, .prothrombinFragment].contains i
@@ -78,6 +78,7 @@ def Item.rapidListed : Item → Option Bool
   | .fecal i => SpecimenRapidDesignation.fecal i
   | .morphology c => (SpecimenRapidDesignation.Entry.morphology c.item).listed
   | .coagulation i => (SpecimenRapidDesignation.Entry.coagulation i).listed
+  -- 別表第九の二の六とD007(1)では単独のクロールも同じ項目。
   | .chemistry i => (SpecimenRapidDesignation.Entry.chemistry i).listed
   | .endocrine i => (SpecimenRapidDesignation.Entry.endocrine i).listed
   | .tumorMarker i => (SpecimenRapidDesignation.Entry.marker i).listed
@@ -93,14 +94,23 @@ inductive RapidDayPath where
 /-- 指定表の対応項目を日次の実施料経路へ振り分ける。 -/
 def rapidDayPath : SpecimenRapidDesignation.Entry → RapidDayPath
   | .urine | .sediment | .fecal _ => .raw
+  | .morphology .hemoglobinA1c => .individual
   | .morphology i => if (Item.morphology { item := i }).supported then .raw else .unavailable
   | .chemistry i => if (Item.chemistry i).supported then .raw else .unavailable
   | .coagulation i => if (Item.coagulation i).supported then .raw else .individual
   | .endocrine _ | .marker _ | .protein _ | .microscopy _ | .glycatedAlbumin => .individual
 
-example :
-    (SpecimenRapidDesignation.table.flatten.filter (fun e => rapidDayPath e == .unavailable)) =
-      [.morphology .hemoglobinA1c, .chemistry .sodium, .chemistry .potassium] := by decide
+example : SpecimenRapidDesignation.table.flatten.length = 42 ∧
+    SpecimenRapidDesignation.table.flatten.all
+      (fun e => [RapidDayPath.raw, .individual].contains (rapidDayPath e)) = true := by decide
+
+/-- D007(28)の分析成分か、独立した項1の検査か。 -/
+inductive ElectrolyteMeasurement where
+  | independent | bloodGasComponent
+  deriving DecidableEq, Repr
+
+private def electrolyte (item : BloodChemistry.Item) : Bool :=
+  [.sodium, .chloride, .potassium].contains item
 
 /-- D007の併測について試す単位。条項ごとに指定する。 -/
 inductive CotestReading where
@@ -161,6 +171,8 @@ structure Input where
   collectionHistoryConfirmed : Bool
   eligible : Nat → Option Bool
   chemistryFacts : Nat → BloodChemistry.Draw
+  /-- 実施IDごとの確認。同じ採血・同時実施でも血液ガス分析の構成測定とは限らない。 -/
+  electrolyteMeasurement : Nat → Option ElectrolyteMeasurement := fun _ => none
   cholesterolReading : Option CotestReading := none
   proteinReading : Option CotestReading := none
   ketoneReading : Option CotestReading := none
@@ -272,7 +284,10 @@ private def Input.morphology (c : Input) : List (Performance BloodMorphology.Con
 
 private def Input.chemistry (c : Input) : List (Performance BloodChemistry.Item) :=
   c.rows.filterMap fun p => match p.item with
-    | .chemistry i => some { p with item := i }
+    | .chemistry i =>
+      if !electrolyte i || c.electrolyteMeasurement p.id == some .independent then
+        some { p with item := i }
+      else none
     | _ => none
 
 private def Input.urine (c : Input) : List D000.Context :=
@@ -437,6 +452,9 @@ private def morphologyKey : BloodMorphology.Item → String
   | _ => ""
 
 def chemistryKey : BloodChemistry.Item → String
+  | .sodium => "sodium"
+  | .chloride => "chloride"
+  | .potassium => "potassium"
   | .calcium => "calcium"
   | .ionizedCalcium => "ionizedCalcium"
   | .uibcColorimetric => "uibcColorimetric"
@@ -958,8 +976,15 @@ private def possibleOutside (g : SpecimenSelectionInventory.Entry)
       else (g.cardinality.map Prod.fst).getD 1
     if today.length + prior.length ≥ minimum then today.map Performance.id else []
 
+private def Input.glycemicRows (c : Input) : List (Performance SpecimenJudgment.Test) :=
+  c.rows.filterMap fun row => match row.item with
+    | .individual test =>
+      if Individual.isGlycemicTest test then some { row with item := test } else none
+    | _ => none
+
 def Input.requiredOutside (c : Input) : List (SpecimenSelectionInventory.Entry × List Nat) :=
   let today := c.outsideRows
+  let glycemicIds := c.glycemicRows.map Performance.id
   let divisions := (today.map (·.item.1)).eraseDups
   let prior := (c.outsideMonthRows.filter fun row =>
     row.site.patient == c.site.patient && row.site.date.month == c.site.date.month &&
@@ -969,7 +994,22 @@ def Input.requiredOutside (c : Input) : List (SpecimenSelectionInventory.Entry �
     if !divisions.any relevant.contains then none else
       let reason ← g.outsideReason
       let ids := possibleOutside g reason relevant today prior
+      let ids := if g.id == "notice/D005/paragraph/9" then
+          ids.filter fun id => !glycemicIds.contains id
+        else ids
       if ids.isEmpty then none else some (g, ids)
+
+private def Input.confirmGlycemic (c : Input) : Option (List (Nat × (GlycemicMonth × Bool))) := do
+  let entries ← c.glycemicRows.mapM fun row => do
+    let assessed ← c.individualFacts row.id
+    let (month, selected) ← assessed.glycemic
+    if assessed.performance == row && month.covers row.site then
+      some (row.id, (month, selected))
+    else none
+  match entries with
+  | [] => some []
+  | (_, (month, _)) :: _ =>
+    if entries.all (fun (_, (other, _)) => month.agrees other) then some entries else none
 
 private def Input.outsideGroupChoices (c : Input)
     (requirement : SpecimenSelectionInventory.Entry × List Nat) : Option (List GroupChoice) := do
@@ -1325,7 +1365,12 @@ def Input.directedChoices (c : Input) : Option (List GroupChoice) := do
   let registered ← c.registeredChoices
   let ketones ← c.ketoneChoices
   let titers ← c.viralChoices
-  return registered ++ ketones ++ titers
+  let glycemic ← c.confirmGlycemic
+  let monthly := if glycemic.isEmpty then [] else
+    let members := glycemic.map Prod.fst
+    let kept := (glycemic.filter fun (_, (_, selected)) => selected).map Prod.fst
+    [⟨⟨GlycemicTests.additionalRule.source, members, kept.length⟩, kept⟩]
+  return registered ++ ketones ++ titers ++ monthly
 
 theorem ketone_priority_iff (choice : BloodChemistryFurther.Choice) :
     BloodChemistryFurther.Pair.ketones.rule.holds true choice ↔ choice = .second := by
@@ -1406,7 +1451,8 @@ private def Input.tests (c : Input) (choices : List GroupChoice) : List DayTest 
       | .viralTiter _ => some (D012.judgmentTest .viralTiter)
       | .classTiter _ _ => some (D012.judgmentTest .classSpecificTiter)
       | .autoantibody i => some (D014.judgmentTest i)
-      | .individual test => some test
+      | .individual test =>
+        if Individual.isGlycemicTest test && !retained choices p.id then none else some test
       | _ => none
     test.map fun t => c.test p.id t
       (if retained choices p.id then some true else c.excludedJudgmentCandidate))
@@ -2596,6 +2642,9 @@ theorem rapid_test_agrees (t : SpecimenOutpatientDay.RapidTest) :
 private def Input.checkedRapid (c : Input) (choices : List GroupChoice) (day : Day)
     (rows : List DayTest) : Option Day := do
   if c.additions.selection != .rapid then return day
+  let sodiumChloride := (c.chemistry.filter fun row =>
+    row.item.billingItem == .sodium).filterMap fun row => (c.rapid row.id).map (·.item)
+  if sodiumChloride.eraseDups.length > 1 then none else
   let candidates ← rows.mapM fun row => do
     let test ← checkedRapidTest (c.rapidListed row.id) row.rapid (c.rapidDesignation row.id)
     match test with
@@ -2620,6 +2669,11 @@ private def Input.prepareFacts (c : Input) (choices : List GroupChoice) :
       c.eligible p.id == some true) || ids.eraseDups != ids || c.additions.site != c.site then none
   else
     let _ ← c.checkMycobacterialGroups choices
+    let glycemic ← c.confirmGlycemic
+    if !glycemic.all (fun (id, (_, selected)) => selected == retained choices id) ||
+        !(c.rows.all fun row => match row.item with
+          | .chemistry item => !electrolyte item || (c.electrolyteMeasurement row.id).isSome
+          | _ => true) then none else
     if c.morphology.length != (c.morphology.map (·.item.item)).eraseDups.length ||
         c.urine.length > 1 then none else
       let urine ← (c.urine.filter fun p => retained choices p.performance.id).mapM fun p =>
@@ -3064,10 +3118,11 @@ theorem scope_satisfies_registered (c : Input) (selected : Option (List Nat))
   obtain ⟨choice, included, projected⟩ :=
     registered_choice_included c checked enough registered generated member
   obtain ⟨ketones, _, rest⟩ := Option.bind_eq_some_iff.mp rest
-  obtain ⟨titers, _, appended⟩ := Option.bind_eq_some_iff.mp rest
+  obtain ⟨titers, _, rest⟩ := Option.bind_eq_some_iff.mp rest
+  obtain ⟨glycemic, _, appended⟩ := Option.bind_eq_some_iff.mp rest
   have inDirected : choice ∈ directed := by
     rw [← Option.some.inj appended]
-    exact List.mem_append.mpr (Or.inl (List.mem_append.mpr (Or.inl included)))
+    simp [included]
   have inChoices : choice ∈ choices := by rw [eq]; simp [inDirected]
   exact ⟨choices, resolved, registered_choice_sound c entry.source group choice projected _
     (satisfies choice.rule (List.mem_map.mpr ⟨choice, inChoices, rfl⟩)).2⟩
@@ -3447,6 +3502,64 @@ example : (sensitivityDay.withoutAdditions none).map Breakdown.execution =
 private def chemistryRows (items : List BloodChemistry.Item) : List (Performance Item) :=
   items.zipIdx.map fun (i, j) =>
     { id := j + 10, site, item := .chemistry i, draw := some 1, simultaneous := some 1 }
+
+private def electrolyteDay (items : List BloodChemistry.Item) : Input :=
+  { base with
+    rows := chemistryRows items
+    electrolyteMeasurement := fun _ => some .independent }
+
+example :
+    ((electrolyteDay [.sodium]).prepare none).map Prod.snd = some [11] := by decide
+
+example :
+    ((electrolyteDay [.chloride]).prepare none).map Prod.snd = some [11] := by decide
+
+example :
+    ((electrolyteDay [.sodium, .chloride]).prepare none).map Prod.snd = some [11] := by decide
+
+example :
+    ((electrolyteDay [.sodium, .chloride, .potassium, .bun, .uricAcid]).prepare none).map
+      Prod.snd = some [44] := by decide
+
+example :
+    ((electrolyteDay [.sodium, .chloride, .potassium, .bun, .uricAcid, .glucose]).prepare none).map
+      Prod.snd = some [93] := by decide
+
+private def gasComponentDay : Input :=
+  { electrolyteDay [.sodium, .chloride, .potassium] with
+    electrolyteMeasurement := fun id =>
+      if id == 12 then some .independent else some .bloodGasComponent
+    additions := { base.additions with selection := .rapid }
+    rapid := fun id => some ⟨id, true, true, true, true, true⟩ }
+
+example :
+    (gasComponentDay.prepare none).map (fun (day, points) =>
+      (points, day.judgment.points, day.additions.rapidCandidates [])) =
+        some ([11], some 144, [12]) := by decide
+
+example :
+    ({ gasComponentDay with electrolyteMeasurement := fun _ => none }.prepare none).isNone =
+      true := by decide
+
+example :
+    let c := { gasComponentDay with electrolyteMeasurement := fun _ => some .bloodGasComponent }
+    (c.prepare none).map (fun (day, points) =>
+      (points, day.judgment.points, day.additions.rapidCandidates [])) =
+        some ([], some 0, []) := by decide
+
+private def sodiumChlorideRapidDay : Input :=
+  { electrolyteDay [.sodium, .chloride] with
+    additions := { base.additions with selection := .rapid }
+    rapid := fun _ => some ⟨1, true, true, true, true, true⟩ }
+
+example :
+    (sodiumChlorideRapidDay.prepare none).map (fun (day, points) =>
+      (points, day.judgment.points, day.additions.rapidCandidates [])) =
+        some ([11], some 144, [1]) := by decide
+
+example :
+    let c := { sodiumChlorideRapidDay with rows := chemistryRows [.chloride] }
+    (c.prepare none).map (fun (day, _) => day.additions.rapidCandidates []) = some [1] := by decide
 
 private def morphologyRow (id : Nat) (item : BloodMorphology.Item) : Performance Item :=
   { id, site, specimen := some 2, draw := some 1, item := .morphology {
@@ -4338,6 +4451,63 @@ example :
     let c := surveyedIndividuals [glycatedAlbuminExample] []
     c.rapidListed 91 = some true ∧
       ({ c with individualFacts := fun _ => none }).rapidListed 91 = none := by decide
+
+private def glycemicDay (exception : GlycemicTests.Exception)
+    (selection : GlycemicTests.Selection) : Input :=
+  let a1c : Performance Unit := { id := 90, site, item := () }
+  let albumin : Performance GlycemicTests.Item :=
+    { id := 91, site, item := .glycatedAlbumin (some .enzymatic) }
+  let month : GlycemicMonth :=
+    ⟨site.patient, site.institution, site.date.month,
+      ⟨[⟨90, .a1c⟩, ⟨91, albumin.item⟩, ⟨92, .anhydroglucitol⟩], some exception⟩,
+      selection⟩
+  { base with
+    rows := [{ a1c with item := .individual Individual.hemoglobinA1cTest },
+      { albumin with item := .individual Individual.glycatedAlbuminTest }]
+    individualFacts := fun id =>
+      if id == a1c.id then Individual.hemoglobinA1c a1c month
+      else if id == albumin.id then Individual.assessGlycemic albumin month
+      else none
+    individualStandalone := fun _ => some true
+    additions := { base.additions with selection := .rapid }
+    rapid := fun id => some ⟨id, true, true, true, true, true⟩ }
+
+private def glycemicSummary (c : Input) : Option (List Nat × Option Nat × List Nat) :=
+  (c.prepare none).map fun (day, points) =>
+    (points, day.judgment.points, day.additions.rapidCandidates [])
+
+example : glycemicSummary (glycemicDay .none ⟨91, none⟩) =
+    some ([55], some 144, [91]) := by decide
+
+example : glycemicSummary (glycemicDay .none ⟨90, none⟩) =
+    some ([49], some 125, [90]) := by decide
+
+example : glycemicSummary (glycemicDay .clozapine ⟨91, some 90⟩) =
+    some ([49, 55], some 269, [90, 91]) := by decide
+
+example :
+    let c := glycemicDay .none ⟨91, none⟩
+    glycemicSummary { c with individualFacts := fun id =>
+      if id == 90 then none else c.individualFacts id } = none := by decide
+
+example :
+    let c := glycemicDay .none ⟨91, none⟩
+    let other := glycemicDay .none ⟨90, none⟩
+    glycemicSummary { c with individualFacts := fun id =>
+      if id == 90 then other.individualFacts id else c.individualFacts id } = none := by decide
+
+example : glycemicSummary (glycemicDay .none ⟨92, none⟩) =
+    some ([], some 0, []) := by decide
+
+example :
+    let c := glycemicDay .none ⟨91, none⟩
+    let row : Performance Unit := { id := 90, site, item := () }
+    let previous : GlycemicMonth :=
+      ⟨site.patient, site.institution, ⟨2026, 8⟩,
+        ⟨[⟨90, .a1c⟩], some .none⟩, ⟨90, none⟩⟩
+    glycemicSummary { c with individualFacts := fun id =>
+      if id == 90 then Individual.hemoglobinA1c row previous else c.individualFacts id } =
+        none := by decide
 
 private def confirmedPanelDay (measurements : List Individual) (confirmations : List String) : Input :=
   { (surveyedIndividuals measurements confirmations) with

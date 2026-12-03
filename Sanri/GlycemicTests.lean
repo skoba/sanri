@@ -132,6 +132,22 @@ def additionalRule : Rule Month (Option Performance) :=
       month.exception = some .clinical ∨
         (month.exception = some .clozapine ∧ item.item.isA1c = true)⟩
 
+/-- D007(14)の一般例外の射影。追加枠は一項目で、ここではクロザピンの扱いを定めない。
+両例外が重なる場合の扱いも未確定。 -/
+def d007AdditionalRule : Rule Month (Option Performance) :=
+  ⟨"notice/D007/paragraph/14", notice "PDF356頁 D007(14) ただし書", fun month extra =>
+    month.exception = some .none → extra = none⟩
+
+theorem d007_additional_of_d005 (month : Month) (extra : Option Performance)
+    (h : additionalRule.holds month extra) : d007AdditionalRule.holds month extra := by
+  intro ordinary
+  cases extra with
+  | none => rfl
+  | some item =>
+    rcases h item rfl with clinical | ⟨clozapine, _⟩
+    · simp [ordinary] at clinical
+    · simp [ordinary] at clozapine
+
 def MethodAllowed : Item → Prop
   | .glycatedAlbumin method => ∃ m, method = some m ∧ m ≠ .other
   | _ => True

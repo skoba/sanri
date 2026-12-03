@@ -522,3 +522,7 @@ ALP・皮膚抗体・電気泳動とL鎖で、一件選択の読みを固定し�
 ### 工程3a-4w
 
 基準診療日2026-10-22の外来。迅速指定の未収載10件のうち、ESRとD007項1の総ビリルビン、ALP、コリンエステラーゼ、中性脂肪、LD、CKを日次実施料・判断料候補・迅速加算候補へ接続した。合成日でD007注の包括と迅速加算の5項目上限を検査し、`determines`、`determines_with_bundle_points`、`scope_all_bundle_points` を維持した。HbA1cの月内共通選択、ナトリウム・カリウムの血液ガス分析成分との区別、D003とD015の定性枝の指定範囲は残る。[項目別の到達](specimen-cross-division-inventory.md#工程3a-4w)・[原文確認範囲](source-register.md#工程3a-4wの迅速指定)
+
+### 工程3a-4x
+
+基準診療日2026-10-22の外来。HbA1cは糖代謝3検査の暦月内共通選択から、ナトリウム・クロールとカリウムは独立実施の確認から、実施料・判断料・迅速加算の候補へ接続した。指定42件の経路を確認し、`determines`、`determines_with_bundle_points`、`scope_all_bundle_points` と131群の検査を維持した。血液ガス分析本体、一般例外とクロザピン例外が重なる場合の追加枠、D003・D015の定性枝の指定範囲は残る。[項目別の到達](specimen-cross-division-inventory.md#工程3a-4x)・[原文確認範囲](source-register.md#工程3a-4xの糖代謝検査と電解質)
