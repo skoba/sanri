@@ -467,6 +467,64 @@ def Draw.Assesses (d : Draw) (xs : List Assessed) : Prop :=
   (xs.map (·.performance.item)).Nodup ∧
   ∀ x ∈ xs, d.MemberPoints x.performance x.points
 
+/-- 個別評価の文脈を、採血群の評価にもそのまま使う。 -/
+inductive DrawMeasurement where
+  | panel (context : Context) (eligible : Eligible context)
+  | egfr (context : Egfr.Context) (result : Egfr.Result)
+      (valid : Satisfies Egfr.rules context result)
+
+def DrawMeasurement.assessment : DrawMeasurement → Assessed
+  | .panel c _ => ⟨{ c.performance with item := .panel c.performance.item }, c.performance.item.points⟩
+  | .egfr c r _ => ⟨{ c.performance with item := .egfr }, r.total⟩
+
+def DrawMeasurement.id (m : DrawMeasurement) : Nat := m.assessment.performance.id
+
+private def DrawMeasurement.panelContext : DrawMeasurement → Option Context
+  | .panel c _ => some c
+  | .egfr .. => none
+
+private def DrawMeasurement.egfrContext : DrawMeasurement → Option Egfr.Context
+  | .egfr c .. => some c
+  | .panel .. => none
+
+/-- 一採血の確認済み一覧を、同日の採血評価用の履歴として表す。 -/
+def Draw.fromMeasurements (anchor : Performance DrawItem) (measurements : List DrawMeasurement) :
+    Draw :=
+  { anchor
+    history := ⟨⟨anchor.site.patient, some anchor.site.institution, .day anchor.site.date⟩,
+      measurements.map (·.assessment.performance)⟩
+    period := .day anchor.site.date
+    panelContexts := fun id => (measurements.find? (·.id == id)).bind DrawMeasurement.panelContext
+    egfrContexts := fun id => (measurements.find? (·.id == id)).bind DrawMeasurement.egfrContext }
+
+private theorem find_measurement {xs : List DrawMeasurement} (unique : (xs.map DrawMeasurement.id).Nodup)
+    {m : DrawMeasurement} (member : m ∈ xs) : xs.find? (·.id == m.id) = some m := by
+  induction xs with
+  | nil => simp at member
+  | cons x xs ih =>
+    obtain ⟨fresh, distinct⟩ := List.nodup_cons.mp unique
+    rcases List.mem_cons.mp member with rfl | tail
+    · simp
+    · have ne : x.id ≠ m.id := fun eq => fresh (List.mem_map.mpr ⟨m, tail, eq.symm⟩)
+      simp [ne, ih distinct tail]
+
+theorem Draw.fromMeasurements_member_points (anchor : Performance DrawItem)
+    (measurements : List DrawMeasurement) (unique : (measurements.map DrawMeasurement.id).Nodup)
+    {m : DrawMeasurement} (member : m ∈ measurements) :
+    (fromMeasurements anchor measurements).MemberPoints m.assessment.performance m.assessment.points := by
+  have found := find_measurement unique member
+  cases m with
+  | panel c eligible =>
+    exact ⟨c, by
+      change (measurements.find? (·.id == (DrawMeasurement.panel c eligible).id)).bind _ = _
+      rw [found]
+      rfl, rfl, eligible, (individual_iff _ _).mpr rfl⟩
+  | egfr c r valid =>
+    exact ⟨c, r, by
+      change (measurements.find? (·.id == (DrawMeasurement.egfr c r valid).id)).bind _ = _
+      rw [found]
+      rfl, rfl, valid, rfl⟩
+
 theorem Draw.member_points_unique (d : Draw) (p : Performance DrawItem) (a b : Nat)
     (ha : d.MemberPoints p a) (hb : d.MemberPoints p b) : a = b := by
   cases h : p.item with

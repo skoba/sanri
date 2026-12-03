@@ -178,6 +178,14 @@ structure Input where
   rapidOtherBasis : Nat → Option Bool := fun _ => none
   /-- D012(6)アの治療上の必要性。実施IDごとの外部判断。 -/
   viralTreatmentNecessary : Nat → Option Bool := fun _ => none
+  /-- D009の診断期の医学的評価と算定履歴。実施に対応する患者の確認を受ける。 -/
+  markerAssessment : Performance D009.Item → Option D009.DiagnosticAssessment := fun _ => none
+  markerEpisode : Performance D009.Item → Option D009.DiagnosticEpisode := fun _ => none
+  /-- 計画的な治療管理が進行中かの確認。B001-3の算定経路は別途確認する。 -/
+  markerPlannedManagement : Performance D009.Item → Option Bool := fun _ => none
+  /-- 患者・機関・日・採血IDごとのD006-27注1・2対象検査の全実施一覧。 -/
+  plasmaDrawCoverage : Site × Nat → Option (List (Performance D006PlasmaPanel.DrawItem)) :=
+    fun _ => none
   /-- D014注1の適用群が当日の入力に収まるとの確認。 -/
   autoantibodyDayConfirmed : Bool := false
   /-- D007のPAG法とD008のBAPが通知D008(16)の併施範囲に入るか。 -/
@@ -1284,13 +1292,14 @@ theorem viral_ig_projection (p : D012.Context) (g : D012.Combined)
       simp [retainedId]
     subst keep
     refine ⟨_, selected, ?_⟩
-    have included : p.performance ∈ g.members.filter (fun q =>
-        q.item == .local .classSpecificTiter && g.viralTarget q.id == p.target) := by
-      simp [valid.1, item, target]
-    have found : (g.members.filter (fun q =>
-        q.item == .local .classSpecificTiter && g.viralTarget q.id == p.target)).any
-          (fun q => q.id == p.performance.id) = true :=
+    let sameVirus := g.members.filter fun q =>
+      q.item == .local .classSpecificTiter && g.viralTarget q.id == p.target
+    have included : p.performance ∈ sameVirus := by
+      simp [sameVirus, valid.1, item, target]
+    have found : sameVirus.any (fun q => q.id == p.performance.id) = true :=
       List.any_eq_true.mpr ⟨p.performance, included, by simp⟩
+    change let chosen := [p.performance.id].filter fun id => sameVirus.any (fun q => q.id == id)
+      chosen.Nodup ∧ chosen.length = 1 ∧ p.performance.id ∈ chosen
     simpa only [List.filter_cons, found, Bool.true_eq, ↓reduceIte, List.filter_nil] using
       (show [p.performance.id].Nodup ∧ [p.performance.id].length = 1 ∧
         p.performance.id ∈ [p.performance.id] by simp)
@@ -1837,13 +1846,36 @@ private def hepatitisBundleEvaluation (g : HepatitisCounting) (reading : Hepatit
       | .retained => (hepatitis_retained_output g p).mp hp
       | .performed => (hepatitis_performed_output g p h.2.2).mp hp))
 
-/-- 項46の検体・識別条件。個別の併測文脈への適格性を別に保持する。 -/
-private def classTiterStructure (g : D012.ClassGroup) : Prop :=
-  g.measurements.length ≠ 0 ∧ (g.measurements.map (·.1.performance.id)).Nodup ∧
-    (g.measurements.map Prod.snd).Nodup ∧
-    ∀ pair ∈ g.measurements,
-      pair.1.performance.item = .local .classSpecificTiter ∧ pair.1.target = some pair.2 ∧
-      g.anchor.sameSpecimen pair.1.performance = some true
+/-- 条項ごとの確認済みの併測単位に日次の共通採否を射影する。 -/
+private def Input.classCotest (c : Input) (choices : List GroupChoice)
+    (reading : Option CotestReading) (ctx : D012.Context) : D012.Combined :=
+  let rows := match reading with
+    | none => [ctx]
+    | some unit => match titerBucketKey unit ctx with
+      | none => [ctx]
+      | some key => (c.rows.filterMap Item.titerContext).filter fun row =>
+          titerBucketKey unit row == some key
+  { members := rows.map (·.performance)
+    selected := some ((rows.map (·.performance.id)).filter (retained choices))
+    viralTarget := fun id => (rows.find? (·.performance.id == id)).bind (·.target)
+    antibodyClass := fun id => (rows.find? (·.performance.id == id)).bind (·.antibodyClass) }
+
+private def Input.classCotests (c : Input) (choices : List GroupChoice)
+    (ctx : D012.Context) : D012.ClassCotests :=
+  ⟨c.classCotest choices (c.selectionReading D012.classSpecificChoice.id) ctx,
+   c.classCotest choices (c.selectionReading D012.viralClassChoice.id) ctx⟩
+
+/-- 共通の読みでは同じ候補群・採否が得られ、従来の併測制約と一致する。 -/
+theorem class_cotests_same_reading (c : Input) (choices : List GroupChoice)
+    (ctx : D012.Context) (reading : CotestReading)
+    (ig : c.selectionReading D012.classSpecificChoice.id = some reading)
+    (cross : c.selectionReading D012.viralClassChoice.id = some reading) :
+    let g := c.classCotest choices (some reading) ctx
+    let legacy := { ctx with combined := some g }
+    D012.ClassCotests.Assessed legacy (c.classCotests choices ctx) ↔
+      D012.classSpecificChoice.holds legacy () ∧ D012.viralClassChoice.holds legacy () := by
+  simpa only [Input.classCotests, ig, cross] using
+    D012.ClassCotests.assessed_same { ctx with combined := some (c.classCotest choices (some reading) ctx) } _ rfl
 
 private def Input.coagulationAssessment (c : Input)
     (g : D006.DrawGroup) : Option { group : D006.DrawGroup // group.Valid } := do
@@ -1874,10 +1906,46 @@ private def Input.coagulationAssessment (c : Input)
           ⟨surveyed, survey, related competing⟩), draw⟩⟩
   else none
 
+private theorem tumor_marker_draw_member (anchor : Performance D009.Item) (rows : List D009.Context)
+    (nipple : Performance D009.Item → Option Nat) (draw : D009.Bundle)
+    (built : tumorMarkerDraw anchor rows nipple = some draw) {ctx : D009.Context}
+    (member : ctx ∈ draw.members) : ctx ∈ rows := by
+  unfold tumorMarkerDraw at built
+  obtain ⟨key, _, result⟩ := Option.bind_eq_some_iff.mp built
+  dsimp only at result
+  split at result
+  · contradiction
+  · obtain rfl := Option.some.inj result.symm
+    exact (List.mem_filter.mp (List.mem_filter.mp member).1).1
+
 private def markerBundleStructure (g : D009.Bundle) : Prop :=
   g.members.length ≠ 0 ∧ g.items.Nodup ∧
     ∀ c ∈ g.members, 2 ≤ c.performance.item.number ∧
       c.performance.sameDraw g.anchor = some true
+
+private def Input.markerContext (c : Input) (p : Performance D009.Item) :
+    Option { ctx : D009.Context // D009.Eligible ctx } := do
+  let assessment ← c.markerAssessment p
+  let episode ← c.markerEpisode p
+  let management ← c.markerPlannedManagement p
+  let month := Period.month p.site.date.month
+  let ctx : D009.Context :=
+    { performance := p, route := .d009, bloodSpecimen := true
+      malignancySuspectedFromCareAndNonMarkerTests := assessment.stronglySuspected = true
+      malignancyConfirmed := some assessment.confirmed
+      plannedManagementInProgress := some management
+      history := some episode.claims, episode := some episode.period }
+  if h : assessment.stronglySuspected = true ∧ assessment.confirmed = false ∧
+      episode.period.Contains p.site.date ∧ D009.prior ctx episode.period .diagnosticEpisode = some 0 ∧
+      management = false ∧ month.Contains p.site.date ∧ D009.prior ctx month .management = some 0 ∧
+      p.item.number ∈ [4, 5, 13] ∧ p.item.variant = 0 then
+    return ⟨ctx, by
+      obtain ⟨suspected, confirmed, contains, prior, noManagement, inMonth, monthly, item, variant⟩ := h
+      exact D009.eligible_of_diagnostic ctx rfl suspected (congrArg some confirmed)
+        (Or.inl ⟨_, rfl, contains, 0, prior, Nat.le_refl _⟩) (congrArg some noManagement)
+        ⟨month, rfl, inMonth, 0, monthly, Nat.le_refl _⟩
+        (D009.diagnostic_remainder_daily ctx item variant)⟩
+  else none
 
 private theorem marker_eligible_of_structure (g : D009.Bundle)
     (structureChecked : markerBundleStructure g)
@@ -1907,15 +1975,17 @@ inductive DailyBundle where
   | coagulation (group : D006.DrawGroup) (valid : group.Valid)
   | chemistry (items : List BloodChemistry.Item)
   | endocrine (items : List D008.BundleItem)
-  | marker (group : D009.Bundle) (structureChecked : markerBundleStructure group)
+  | marker (group : D009.Bundle) (eligible : group.Eligible)
   | rh (group : D011.Context) (eligible : D011.Eligible group)
   | hepatitis (group : HepatitisCounting) (reading : HepatitisCountReading) (count : Nat)
   | ige (group : D015.IgeDraw) (assessed : group.Assessed)
   | viral (group : D012.ViralGroup) (assessed : group.Assessed)
-  | classTiter (group : D012.ClassGroup) (structureChecked : classTiterStructure group)
+  | classTiter (group : D012.ClassGroup) (cotests : D012.Context → D012.ClassCotests)
+      (assessed : group.SplitAssessed cotests)
   | autoantibody (group : D014.BundleGroup) (assessed : group.Assessed)
   | genetic (group : { ctx : D006Genetic.Context // D006Genetic.Eligible ctx })
-  | panel (items : List D006PlasmaPanel.Assessed)
+  | panel (draw : D006PlasmaPanel.Draw) (items : List D006PlasmaPanel.Assessed)
+      (assessed : draw.Assesses items)
 
 def DailyBundle.evaluation : DailyBundle → BundleEvaluation
   | .tumor g valid => tumorBundleEvaluation g valid
@@ -1929,10 +1999,9 @@ def DailyBundle.evaluation : DailyBundle → BundleEvaluation
   | .endocrine items =>
     .rate D008.bundleRules items True (D008.bundlePoints items)
       (fun _ => D008.bundle_determines items trivial) (D008.bundle_iff items)
-  | .marker g checked =>
-    .rate D009.bundleRules g.items (∀ c ∈ g.members, D009.Eligible c)
-      (D009.bundlePoints g.items)
-      (fun eligible => D009.bundle_determines g (marker_eligible_of_structure g checked eligible)) (D009.bundle_iff g.items)
+  | .marker g eligible =>
+    .rate D009.bundleRules g.items True (D009.bundlePoints g.items)
+      (fun _ => D009.bundle_determines g eligible) (D009.bundle_iff g.items)
   | .rh g eligible =>
     .rate D011.rules g True g.performance.item.points
       (fun _ => D011.determines g eligible) (D011.rate_iff g)
@@ -1943,13 +2012,10 @@ def DailyBundle.evaluation : DailyBundle → BundleEvaluation
   | .viral g assessed =>
     .rate D012.viralRules g True (SpecimenTests.groupedBase .viralAntibodies g.targetCount 79)
       (fun _ => D012.viral_determines g assessed) (D012.viral_legacy_iff g)
-  | .classTiter g checked =>
-    .rate D012.classGroupRules g (∀ pair ∈ g.measurements, D012.Eligible pair.1)
+  | .classTiter g cotests assessed =>
+    .rate D012.classGroupRules g True
       (SpecimenTests.groupedBase .classSpecificViralAntibodies g.targetCount 200)
-      (fun eligible => D012.class_group_determines g
-        ⟨fun h => checked.1 (congrArg List.length h), checked.2.1, checked.2.2.1,
-          fun pair hp => ⟨(checked.2.2.2 pair hp).1, (checked.2.2.2 pair hp).2.1,
-            (checked.2.2.2 pair hp).2.2, eligible pair hp⟩⟩)
+      (fun _ => D012.class_group_split_determines g cotests assessed)
       (D012.class_group_legacy_iff g)
   | .autoantibody g assessed =>
     .rate D014.bundleRules g True (SpecimenTests.groupedBase .autoantibodies g.count g.sum)
@@ -1958,11 +2024,19 @@ def DailyBundle.evaluation : DailyBundle → BundleEvaluation
     .ofRules D006Genetic.rules g.val True (·.total) (Individual.d006_4 g.val g.property).points
       (fun _ => D006Genetic.determines g.val g.property)
       (fun _ _ h => congrArg D006Genetic.Result.total ((D006Genetic.satisfies_iff _ _).mp h).2)
-  | .panel xs =>
-    .ofRules D006PlasmaPanel.bundleRules xs (∃ draw : D006PlasmaPanel.Draw, draw.Assesses xs)
+  | .panel draw xs assessed =>
+    .ofRules D006PlasmaPanel.bundleRules xs True
       (·.total) (D006PlasmaPanel.bundlePoints xs).total
-      (fun ⟨draw, h⟩ => D006PlasmaPanel.determines_draw draw xs h)
+      (fun _ => D006PlasmaPanel.determines_draw draw xs assessed)
       (fun _ _ h => congrArg D006PlasmaPanel.DrawPoints.total ((D006PlasmaPanel.bundle_iff _ _).mp h))
+
+/-- 現行の日次包括成分ではD013の件数解釈だけが別の区分側前提を持つ。 -/
+theorem DailyBundle.prerequisite_of_non_hepatitis (e : DailyBundle)
+    (h : ∀ group reading count, e ≠ .hepatitis group reading count) :
+    e.evaluation.prerequisite := by
+  cases e <;> first
+  | exact trivial
+  | exact False.elim (h _ _ _ rfl)
 
 def DailyBundle.points (b : DailyBundle) : Nat := b.evaluation.points
 
@@ -2086,15 +2160,24 @@ def Input.extraBundleGroup (c : Input) (choices : List GroupChoice)
         | .tumorMarker i => some ({ p with item := i } : Performance D009.Item)
         | _ => none
       if !distinctItems typed then none else
-        let rows := typed.map fun p => ({ performance := p, route := .d009, bloodSpecimen := true } : D009.Context)
-        let draw ← tumorMarkerDraw { anchor with item := item } rows (fun _ => none)
-        haveI := List.decidableBAll (fun ctx : D009.Context =>
-          2 ≤ ctx.performance.item.number ∧ ctx.performance.sameDraw draw.anchor = some true)
-          draw.members
-        haveI : Decidable (markerBundleStructure draw) := by
-          unfold markerBundleStructure
-          infer_instance
-        if checked : markerBundleStructure draw then some [.marker draw checked] else none
+        let assessed ← typed.mapM c.markerContext
+        let rows := assessed.map Subtype.val
+        match built : tumorMarkerDraw { anchor with item := item } rows (fun _ => none) with
+        | none => none
+        | some draw =>
+          haveI := List.decidableBAll (fun ctx : D009.Context =>
+            2 ≤ ctx.performance.item.number ∧ ctx.performance.sameDraw draw.anchor = some true)
+            draw.members
+          haveI : Decidable (markerBundleStructure draw) := by
+            unfold markerBundleStructure
+            infer_instance
+          if checked : markerBundleStructure draw then
+            return [.marker draw (marker_eligible_of_structure draw checked (by
+              intro ctx member
+              obtain ⟨entry, _, rfl⟩ := List.mem_map.mp
+                (tumor_marker_draw_member _ _ _ draw built member)
+              exact entry.property))]
+          else none
     | .rhFactor _ =>
       let factors := members.filterMap fun p => match p.item with
         | .rhFactor factor => some ({ p with item := factor } : Performance Nat)
@@ -2163,13 +2246,9 @@ def Input.extraBundleGroup (c : Input) (choices : List GroupChoice)
           some (test, t)
         | _ => none
       let draw ← classSpecimen { anchor with item := .local .classSpecificTiter } rows
-      haveI := List.decidableBAll (fun pair : D012.Context × D012.Target =>
-        pair.1.performance.item = .local .classSpecificTiter ∧ pair.1.target = some pair.2 ∧
-        draw.anchor.sameSpecimen pair.1.performance = some true) draw.measurements
-      haveI : Decidable (classTiterStructure draw) := by
-        unfold classTiterStructure
-        infer_instance
-      if checked : classTiterStructure draw then some [.classTiter draw checked] else none
+      let cotests := c.classCotests choices
+      if assessed : draw.SplitAssessed cotests then some [.classTiter draw cotests assessed]
+      else none
     | .autoantibody _ =>
       let typed := members.filterMap fun p => match p.item with
         | .autoantibody i => some ({ p with item := i } : Performance D014.Item)
@@ -2300,17 +2379,26 @@ private def Input.validCollectionRows (c : Input) : Bool :=
 /-- D006-12・D006-27を当日確認済みの採血IDごとに集約する。 -/
 def Input.individualBundleGroups (c : Input) (rows : List Individual) :
     Option (List ((Site × Nat) × DailyBundle)) := do
-  let panel ← (rows.filter (·.plasmaPanelItem.isSome)).mapM fun i => do
-    let item ← i.plasmaPanelItem
-    let key ← c.bundleAssignment { i.performance with item := .individual i.performance.item }
-    let assessed : D006PlasmaPanel.Assessed :=
-      { performance := { i.performance with item := item }, points := i.points }
-    return ((key.site, key.identity), assessed)
+  let panel : List ((Site × Nat) × D006PlasmaPanel.DrawMeasurement) ←
+    (rows.filter (·.plasmaPanelItem.isSome)).mapM fun i => do
+      let measurement ← i.plasmaMeasurement
+      let key ← c.bundleAssignment { i.performance with item := .individual i.performance.item }
+      return ((key.site, key.identity), measurement.val)
   let draws := (panel.map Prod.fst).eraseDups
   draws.mapM fun draw => do
-    let members := (panel.filter fun p => p.1 == draw).map Prod.snd
-    let items := members.map (·.performance.item)
-    if items.eraseDups != items then none else some (draw, .panel members)
+    let measurements := (panel.filter fun p => p.1 == draw).map Prod.snd
+    let xs : List D006PlasmaPanel.Assessed := measurements.map D006PlasmaPanel.DrawMeasurement.assessment
+    let first ← xs.head?
+    let covered ← c.plasmaDrawCoverage draw
+    if !decide (covered.Perm (xs.map D006PlasmaPanel.Assessed.performance)) then none else
+      let group := D006PlasmaPanel.Draw.fromMeasurements first.performance measurements
+      if h : group.members = some (xs.map D006PlasmaPanel.Assessed.performance) ∧
+          (xs.map fun x : D006PlasmaPanel.Assessed => x.performance.item).Nodup ∧
+          (measurements.map D006PlasmaPanel.DrawMeasurement.id).Nodup then
+        return (draw, .panel group xs ⟨h.1, h.2.1, fun x member => by
+          obtain ⟨m, hm, rfl⟩ := List.mem_map.mp member
+          exact D006PlasmaPanel.Draw.fromMeasurements_member_points _ measurements h.2.2 hm⟩)
+      else none
 
 theorem rh_rate_projection (g : D011.Context) (p : Nat) :
     Satisfies D011.rules g p ↔ p = g.performance.item.points :=
@@ -2708,11 +2796,53 @@ theorem scope_coagulation_bundle_points (c : Input) (selected : Option (List Nat
     (D006.draw_satisfies_iff _ _ |>.mp solved).2.2.2,
     fun other h => unique other result h solved⟩
 
+/-- 日次の項46包括点数は、イ・ウを独立に確認した区分側の一意解である。 -/
+theorem scope_class_titer_bundle_points (c : Input) (selected : Option (List Nat))
+    (scope : c.Scope selected) :
+    ∃ raw execution, c.confirmDay selected = some (raw, execution) ∧
+      ∀ g cotests (assessed : D012.ClassGroup.SplitAssessed g cotests),
+        DailyBundle.classTiter g cotests assessed ∈ execution.bundles →
+        ∃ points ∈ execution.points, Satisfies D012.classGroupRules g points ∧
+          ∀ other, Satisfies D012.classGroupRules g other → other = points := by
+  obtain ⟨raw, execution, output, _, projected⟩ := scope_bundle_points c selected scope
+  exact ⟨raw, execution, output, fun g cotests assessed member =>
+    ⟨(DailyBundle.classTiter g cotests assessed).points, (projected _ member).1,
+      (D012.class_group_legacy_iff _ _).mpr rfl,
+      fun _ h => (D012.class_group_legacy_iff _ _).mp h⟩⟩
+
+/-- 日次の採血群に出力した点数はD006-27注1・2の一意な内訳の合計である。 -/
+theorem scope_plasma_panel_bundle_points (c : Input) (selected : Option (List Nat))
+    (scope : c.Scope selected) :
+    ∃ raw execution, c.confirmDay selected = some (raw, execution) ∧
+      ∀ draw xs (assessed : D006PlasmaPanel.Draw.Assesses draw xs),
+        DailyBundle.panel draw xs assessed ∈ execution.bundles →
+        ∃ points ∈ execution.points, ∃ result, Satisfies D006PlasmaPanel.bundleRules xs result ∧
+          result.total = points ∧
+          ∀ other, Satisfies D006PlasmaPanel.bundleRules xs other → other = result := by
+  obtain ⟨raw, execution, output, _, projected⟩ := scope_bundle_points c selected scope
+  exact ⟨raw, execution, output, fun draw xs assessed member =>
+    ⟨(DailyBundle.panel draw xs assessed).points, (projected _ member).1,
+      D006PlasmaPanel.bundlePoints xs, (D006PlasmaPanel.bundle_iff _ _).mpr rfl, rfl,
+      fun _ h => (D006PlasmaPanel.bundle_iff _ _).mp h⟩⟩
+
+/-- 通常の診断期の対応三枝では、日次のD009包括点数が区分側規則の一意解になる。 -/
+theorem scope_marker_bundle_points (c : Input) (selected : Option (List Nat))
+    (scope : c.Scope selected) :
+    ∃ raw execution, c.confirmDay selected = some (raw, execution) ∧
+      ∀ g (eligible : D009.Bundle.Eligible g),
+        DailyBundle.marker g eligible ∈ execution.bundles →
+        ∃ points ∈ execution.points, Satisfies D009.bundleRules g.items points ∧
+          ∀ other, Satisfies D009.bundleRules g.items other → other = points := by
+  obtain ⟨raw, execution, output, _, projected⟩ := scope_bundle_points c selected scope
+  exact ⟨raw, execution, output, fun g eligible member =>
+    ⟨(DailyBundle.marker g eligible).points, (projected _ member).1,
+      (D009.bundle_iff _ _).mpr rfl, fun _ h => (D009.bundle_iff _ _).mp h⟩⟩
+
 inductive ResolvedBundle where
-  | viral | autoantibody | coagulation
+  | viral | autoantibody | coagulation | classTiter | plasmaPanel | marker
   deriving DecidableEq, Repr
 
-def resolvedBundles : List ResolvedBundle := [.viral, .autoantibody, .coagulation]
+def resolvedBundles : List ResolvedBundle := [.viral, .autoantibody, .coagulation, .classTiter, .plasmaPanel, .marker]
 
 theorem resolved_bundle_coverage :
     resolvedBundles.Nodup ∧ ∀ group : ResolvedBundle, group ∈ resolvedBundles := by
@@ -2721,29 +2851,24 @@ theorem resolved_bundle_coverage :
   cases group <;> decide
 
 inductive PendingBundle where
-  | classTiter | marker | plasmaPanel
   deriving DecidableEq, Repr
 
 inductive PendingBundleFact where
-  | classCombinedMembership | classCombinedSelection
-  | malignancyAssessment | managementRouteAndHistory | diagnosticEpisodeHistory
-  | assessedDrawCoverage | assessedDrawContexts
   deriving DecidableEq, Repr
 
-/-- 区分規則の追加前提を外すために残る主な接続。 -/
-def pendingBundleFacts : List (PendingBundle × List PendingBundleFact) :=
-  [(.classTiter, [.classCombinedMembership, .classCombinedSelection]),
-   (.marker, [.malignancyAssessment, .managementRouteAndHistory,
-     .diagnosticEpisodeHistory]),
-   (.plasmaPanel, [.assessedDrawCoverage, .assessedDrawContexts])]
+/-- 工程3a-4tで残った群のうち、現行日次の範囲で追加前提を要する群。 -/
+def pendingBundleFacts : List (PendingBundle × List PendingBundleFact) := []
 
 theorem pending_bundle_coverage :
     (pendingBundleFacts.map Prod.fst).Nodup ∧
       pendingBundleFacts.all (fun (_, facts) => !facts.isEmpty && decide facts.Nodup) = true ∧
-      ∀ group : PendingBundle, group ∈ pendingBundleFacts.map Prod.fst := by
-  refine ⟨by decide, by decide, ?_⟩
-  intro group
-  cases group <;> decide
+      (∀ group : PendingBundle, group ∈ pendingBundleFacts.map Prod.fst) ∧
+      ∀ fact : PendingBundleFact, fact ∈ pendingBundleFacts.flatMap Prod.snd := by
+  refine ⟨by decide, by decide, ?_, ?_⟩
+  · intro group
+    cases group
+  · intro fact
+    cases fact
 
 def Input.Permits (c : Input) (selected : Option (List Nat)) (r : Breakdown) : Prop :=
   ∃ prep execution day, c.prepare selected = some (prep, execution) ∧
@@ -3663,7 +3788,12 @@ example :
 
 private def markerDay : Input :=
   let checked := confirmInactive base ["notice/D001/paragraph/4/i", "notice/D008/paragraph/4"]
-  { checked with rows :=
+  { checked with
+    markerAssessment := fun _ => some ⟨true, false⟩
+    markerEpisode := fun p => some ⟨Period.day p.site.date,
+      ⟨⟨⟨p.site.patient, none, Period.month p.site.date.month⟩, []⟩, by simp⟩⟩
+    markerPlannedManagement := fun _ => some false
+    rows :=
     [{ id := 1, site, item := .endocrine .fsh, draw := some 1 },
      { id := 2, site, item := .endocrine .lh, draw := some 1 },
      { id := 3, site, item := .endocrine .cortisol, draw := some 1 },
@@ -3995,25 +4125,38 @@ private def cotestedTiterDay : Input :=
 private def classTiterDay : Input :=
   viralTiterDay [{ id := 1, site, item := .classTiter .rubella .igg, specimen := some 1 }]
 
-private def panelContext (higher : Bool) : D006PlasmaPanel.Context :=
+private inductive PanelBoundaryItem where
+  | colorectalHer2 | braf | microsatellite | ras | metEx14 | ntrk | lungHer2
+
+private def panelContext (sample : PanelBoundaryItem) : D006PlasmaPanel.Context :=
+  let (id, item, cancer) : Nat × D006PlasmaPanel.Item × D006PlasmaPanel.Cancer :=
+    match sample with
+    | .colorectalHer2 => (1, .colorectalHer2, .colorectal)
+    | .metEx14 => (2, .metEx14, .lung)
+    | .braf => (3, .braf, .colorectal)
+    | .microsatellite => (4, .microsatellite, .colorectal)
+    | .ras => (5, .ras, .colorectal)
+    | .ntrk => (6, .ntrk, .lung)
+    | .lungHer2 => (7, .lungHer2, .lung)
   { performance := {
-      id := if higher then 2 else 1
+      id
       site := site
-      item := if higher then .metEx14 else .colorectalHer2
+      item
       draw := some 1 }
-    cancer := some (if higher then .lung else .colorectal)
-    sample := some (if higher then .plasma else .blood)
+    cancer := some cancer
+    sample := some (if item == .metEx14 then .plasma else .blood)
     testedPatient := some site.patient
     detailedDiagnosis := some true
     treatmentSelection := some true
     antineoplasticSelection := some true
     ngs := some true
-    difficult := fun t => if t == .tissueMetEx14 then some true else none
-    performedTogether := fun t => if t == .tissueMetEx14 then some false else none
+    difficult := fun t => if [.tissueMetEx14, .colorectalTissueBraf, .tissueMicrosatellite,
+        .colorectalTissueRas, .tissueNtrk, .lungTissueHer2].contains t then some true else none
+    performedTogether := fun _ => some false
     history := some ⟨⟨⟨site.patient, none, Period.through site.date⟩, []⟩, by simp⟩ }
 
-private theorem panel_eligible (higher : Bool) : D006PlasmaPanel.Eligible (panelContext higher) := by
-  cases higher <;>
+private theorem panel_eligible (sample : PanelBoundaryItem) : D006PlasmaPanel.Eligible (panelContext sample) := by
+  cases sample <;>
     simp [D006PlasmaPanel.Eligible, D006PlasmaPanel.eligibilityRules, satisfies_cons, satisfies_nil,
       D006PlasmaPanel.generalRule, D006PlasmaPanel.ros1Paragraph, D006PlasmaPanel.ros1Method,
       D006PlasmaPanel.ros1Difficulty, D006PlasmaPanel.alkParagraph, D006PlasmaPanel.alkMethod,
@@ -4027,6 +4170,7 @@ private theorem panel_eligible (higher : Bool) : D006PlasmaPanel.Eligible (panel
       D006PlasmaPanel.microsatelliteDifficulty, D006PlasmaPanel.msiBrca,
       D006PlasmaPanel.otherSolidHer2Paragraph, D006PlasmaPanel.esr1Paragraph, D006PlasmaPanel.rasDifficulty,
       D006PlasmaPanel.rasPlasma, D006PlasmaPanel.NgsSelection, D006PlasmaPanel.DifficultAndSeparate,
+      D006PlasmaPanel.colorectalRasRoute, D006PlasmaPanel.BrcaCancer,
       D006PlasmaPanel.prior, panelContext, count, Snapshot.select, History.Scope.Covers, Period.Within, site]
 
 private def surveyedIndividuals (checked : List Individual) (confirmations : List String) : Input :=
@@ -4048,11 +4192,18 @@ example :
     c.rapidListed 91 = some true ∧
       ({ c with individualFacts := fun _ => none }).rapidListed 91 = none := by decide
 
-private def panelDay : Input :=
-  surveyedIndividuals ([false, true].map fun higher =>
-    Individual.d006_27 (panelContext higher) (panel_eligible higher))
+private def confirmedPanelDay (measurements : List Individual) (confirmations : List String) : Input :=
+  { (surveyedIndividuals measurements confirmations) with
+    plasmaDrawCoverage := fun key =>
+      if key == (site, 1) then some (measurements.filterMap fun i =>
+        i.plasmaMeasurement.map (·.val.assessment.performance)) else none }
+
+private def syntheticPanelDay (items : List PanelBoundaryItem) : Input :=
+  confirmedPanelDay (items.map fun item => Individual.d006_27 (panelContext item) (panel_eligible item))
     ["notice/D006-27/paragraph/3/e", "notice/D006-27/paragraph/5/e",
      "notice/D006-27/paragraph/6/e", "notice/D006-27/paragraph/10/u"]
+
+private def panelDay : Input := syntheticPanelDay [.colorectalHer2, .metEx14]
 
 private def granulocyteExample (functionTest : Bool) : Individual := by
   let c : D016.Context :=
@@ -4631,7 +4782,7 @@ private def individualLabDay : Input :=
     cyp2c9Example, structuralVariationExample] ["notice/D007/paragraph/17/e"]
 
 private def egfrDay : Input :=
-  surveyedIndividuals [plasmaEgfrExample] ["notice/D004-2/paragraph/8", "notice/D006-24/paragraph/2"]
+  confirmedPanelDay [plasmaEgfrExample] ["notice/D004-2/paragraph/8", "notice/D006-24/paragraph/2"]
 
 private def bladderDay : Input :=
   surveyedIndividuals [bladderGeneExample] ["notice/D006-15/paragraph/3"]
@@ -4994,6 +5145,130 @@ private def splitClassTiterDay : Input :=
     selectionKeep := fun id => some (id != 1) }
 
 example : breakdownSummary splitClassTiterDay none = some ([200, 200], 144, [], 544) := by decide
+
+private def classBundlePoint? : DailyBundle → Option Nat
+  | .classTiter g cotests assessed => some (DailyBundle.classTiter g cotests assessed).points
+  | _ => none
+
+private theorem class_boundary (c : Input) (p : Nat) (scope : c.Scope none)
+    (points : (c.confirmDay none).map (fun (_, e) => (e.bundles.filterMap classBundlePoint?).contains p) =
+      some true) :
+    ∃ raw e g cotests, ∃ assessed : D012.ClassGroup.SplitAssessed g cotests,
+      c.confirmDay none = some (raw, e) ∧ DailyBundle.classTiter g cotests assessed ∈ e.bundles ∧
+      p ∈ e.points ∧ Satisfies D012.classGroupRules g p ∧
+      ∀ other, Satisfies D012.classGroupRules g other → other = p := by
+  obtain ⟨raw, e, output, certified⟩ := scope_class_titer_bundle_points c none scope
+  rw [output] at points
+  have member := List.contains_iff_mem.mp (Option.some.inj points)
+  obtain ⟨bundle, included, point⟩ := List.mem_filterMap.mp member
+  cases bundle <;> simp [classBundlePoint?] at point
+  rename_i g cotests assessed
+  obtain ⟨q, paid, rate, unique⟩ := certified g cotests assessed included
+  have eq : q = p := ((D012.class_group_legacy_iff _ _).mp rate).trans point
+  subst q
+  exact ⟨raw, e, g, cotests, assessed, output, included, paid, rate, unique⟩
+
+private def classBoundaryDay (n : Nat) : Input :=
+  let targets := [D012.Target.rubella, .measles, .mumps].take n
+  viralTiterDay (targets.zipIdx.map fun (target, id) =>
+    { id, site, item := .classTiter target .igg, specimen := some 1 })
+
+example := class_boundary cotestedTiterDay 200 cotestedTiterDay_scope (by decide)
+example := class_boundary splitClassTiterDay 200 (by synthetic_scope) (by decide)
+example : (splitClassTiterDay.confirmDay none).map
+    (fun (_, e) => e.bundles.filterMap classBundlePoint?) = some [200, 200] := by decide
+example := class_boundary (classBoundaryDay 1) 200 (by synthetic_scope) (by decide)
+example := class_boundary (classBoundaryDay 2) 400 (by synthetic_scope) (by decide)
+example := class_boundary (classBoundaryDay 3) 400 (by synthetic_scope) (by decide)
+
+example : ({ cotestedTiterDay with selectionReading := fun _ => none }).prepare none = none ∧
+    ({ cotestedTiterDay with selectionKeep := fun _ => none }).prepare none = none := by decide
+
+-- ウの候補群をイにも使うと、分割日の採用済みIgG・IgMはイを満たさない。
+example :
+    (do
+      let choices ← splitClassTiterDay.directedChoices
+      let ctx ← splitClassTiterDay.rows[1]?.bind Item.titerContext
+      let groups := splitClassTiterDay.classCotests choices ctx
+      return (decide (D012.ClassCotests.Assessed ctx groups),
+        decide (D012.ClassCotests.Assessed ctx ⟨groups.viral, groups.viral⟩))) =
+      some (true, false) := by decide
+
+private def panelBundlePoint? : DailyBundle → Option Nat
+  | .panel draw xs assessed => some (DailyBundle.panel draw xs assessed).points
+  | _ => none
+
+private theorem panel_boundary (c : Input) (p : Nat) (scope : c.Scope none)
+    (points : (c.confirmDay none).map (fun (_, e) => e.bundles.filterMap panelBundlePoint?) =
+      some [p]) :
+    ∃ raw e draw xs, ∃ assessed : D006PlasmaPanel.Draw.Assesses draw xs,
+      c.confirmDay none = some (raw, e) ∧ DailyBundle.panel draw xs assessed ∈ e.bundles ∧
+      p ∈ e.points ∧ ∃ r, Satisfies D006PlasmaPanel.bundleRules xs r ∧ r.total = p ∧
+      ∀ other, Satisfies D006PlasmaPanel.bundleRules xs other → other = r := by
+  obtain ⟨raw, e, output, certified⟩ := scope_plasma_panel_bundle_points c none scope
+  rw [output] at points
+  have listed : e.bundles.filterMap panelBundlePoint? = [p] := Option.some.inj points
+  have member : p ∈ e.bundles.filterMap panelBundlePoint? := by simp [listed]
+  obtain ⟨bundle, included, point⟩ := List.mem_filterMap.mp member
+  cases bundle <;> simp [panelBundlePoint?] at point
+  rename_i draw xs assessed
+  obtain ⟨q, paid, r, solved, total, unique⟩ := certified draw xs assessed included
+  have eq : q = p := total.symm.trans
+    ((congrArg D006PlasmaPanel.DrawPoints.total ((D006PlasmaPanel.bundle_iff _ _).mp solved)).trans point)
+  rw [eq] at paid total
+  exact ⟨raw, e, draw, xs, assessed, output, included, paid, r, solved, total, unique⟩
+
+example := panel_boundary (syntheticPanelDay [.colorectalHer2]) 2500 (by synthetic_scope) (by decide)
+example := panel_boundary (syntheticPanelDay [.colorectalHer2, .braf]) 4000 (by synthetic_scope) (by decide)
+example := panel_boundary (syntheticPanelDay [.colorectalHer2, .braf, .microsatellite]) 6000
+  (by synthetic_scope) (by decide)
+example := panel_boundary (syntheticPanelDay [.colorectalHer2, .braf, .microsatellite, .ras]) 8000
+  (by synthetic_scope) (by decide)
+example := panel_boundary (syntheticPanelDay [.metEx14]) 5000 (by synthetic_scope) (by decide)
+example := panel_boundary (syntheticPanelDay [.metEx14, .ntrk]) 8000 (by synthetic_scope) (by decide)
+example := panel_boundary (syntheticPanelDay [.metEx14, .ntrk, .lungHer2]) 12000
+  (by synthetic_scope) (by decide)
+
+example : ({ panelDay with plasmaDrawCoverage := fun _ => none }).prepare none = none ∧
+    ({ panelDay with plasmaDrawCoverage := fun _ => some [] }).prepare none = none := by decide
+
+example : ({ markerDay with markerAssessment := fun _ => none }).prepare none = none ∧
+    ({ markerDay with markerAssessment := fun _ => some ⟨false, false⟩ }).prepare none = none ∧
+    ({ markerDay with markerEpisode := fun _ => none }).prepare none = none ∧
+    ({ markerDay with markerPlannedManagement := fun _ => none }).prepare none = none ∧
+    ({ markerDay with markerPlannedManagement := fun _ => some true }).prepare none = none := by decide
+
+-- 確認済み履歴があっても、診断期又は暦月の算定記録があればこの経路は成立しない。
+example :
+    let withClaim := fun (kind : D009.ClaimKind) => { markerDay with
+      markerEpisode := fun p => some ⟨Period.day p.site.date,
+        ⟨⟨⟨p.site.patient, none, Period.month p.site.date.month⟩,
+          [{ id := 99, site := p.site, item := kind }]⟩, by simp⟩⟩ }
+    (withClaim .diagnosticEpisode).prepare none = none ∧
+      (withClaim .management).prepare none = none := by decide
+
+private def markerBundlePoint? : DailyBundle → Option Nat
+  | .marker g eligible => some (DailyBundle.marker g eligible).points
+  | _ => none
+
+example : ∃ raw e g, ∃ eligible : D009.Bundle.Eligible g,
+    markerDay.confirmDay none = some (raw, e) ∧ DailyBundle.marker g eligible ∈ e.bundles ∧
+    230 ∈ e.points ∧ Satisfies D009.bundleRules g.items 230 ∧
+    ∀ other, Satisfies D009.bundleRules g.items other → other = 230 := by
+  obtain ⟨raw, e, output, certified⟩ :=
+    scope_marker_bundle_points markerDay none additional_division_scopes.1
+  have points : (markerDay.confirmDay none).map
+      (fun (_, e) => e.bundles.filterMap markerBundlePoint?) = some [230] := by decide
+  rw [output] at points
+  have listed : e.bundles.filterMap markerBundlePoint? = [230] := Option.some.inj points
+  have member : 230 ∈ e.bundles.filterMap markerBundlePoint? := by simp [listed]
+  obtain ⟨bundle, included, point⟩ := List.mem_filterMap.mp member
+  cases bundle <;> simp [markerBundlePoint?] at point
+  rename_i g eligible
+  obtain ⟨q, paid, rate, unique⟩ := certified g eligible included
+  have eq : q = 230 := ((D009.bundle_iff _ _).mp rate).trans point
+  subst q
+  exact ⟨raw, e, g, eligible, output, included, paid, rate, unique⟩
 
 private def coverageDays : List SyntheticDay :=
   [⟨rawDifferential 1, some [1], rawDifferential_scope⟩,

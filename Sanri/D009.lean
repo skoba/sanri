@@ -532,8 +532,8 @@ theorem sharedPancreaticSelection_exclusive (h : SharedPancreaticSelection urine
   obtain ⟨_, _, _, _, distinct, hu, hm⟩ := h
   exact fun ⟨u, m⟩ => distinct ((hu.mp u).symm.trans (hm.mp m))
 
-def eligibilityRules :=
-  [note1, generalRule, btaRule, ceaChoice, psaRule, ca125Choice, crossManagementChoice,
+def itemEligibilityRules :=
+  [btaRule, ceaChoice, psaRule, ca125Choice, crossManagementChoice,
     nmpRule, nmpManagement, urinePair, freePsaRule, cslexRule, cslexChoice, cyfraRule,
     cytokeratinRule, cytokeratinManagement, p53Rule, boneMetastasisRule, progrpChoice,
     afpL3Rule, tfpiRule, he4Rule, mesotheliomaPurpose, mesotheliomaAid, mesotheliomaManagement,
@@ -544,9 +544,54 @@ def eligibilityRules :=
     mesotheliomaEvidenceRule .imaging, phiBandRule .standard, phiBandRule .age50To64, phiBandRule .age65To69,
     pancreaticRiskRule .high, pancreaticRiskRule .moderate, pancreaticRiskRule .multipleFactors]
 
+def eligibilityRules := note1 :: generalRule :: itemEligibilityRules
+
+/-- 診療および腫瘍マーカー以外の検査に基づく、診断期の外部判断。 -/
+structure DiagnosticAssessment where
+  stronglySuspected : Bool
+  confirmed : Bool
+
+/-- 診断確定または転帰決定までの一連の範囲と、患者単位の算定履歴。 -/
+structure DiagnosticEpisode where
+  period : Period
+  claims : ClaimHistory ClaimKind
+
+/-- 診断期の直接算定経路で未接続の条件。 -/
+def DiagnosticRemainder (c : Context) : Prop :=
+  c.performance.item.variant < c.performance.item.variantCount ∧
+    Satisfies itemEligibilityRules c ()
+
+/-- 日次の直接入力で対応する三項の第0枝には、個別条項の発動条件がない。 -/
+theorem diagnostic_remainder_daily (c : Context)
+    (item : c.performance.item.number ∈ [4, 5, 13]) (variant : c.performance.item.variant = 0) :
+    DiagnosticRemainder c := by
+  simp only [List.mem_cons, List.not_mem_nil, or_false] at item
+  rcases item with item | item | item <;>
+    simp [DiagnosticRemainder, Item.variantCount, variant, itemEligibilityRules,
+      satisfies_cons, satisfies_nil, btaRule, ceaChoice, psaRule, ca125Choice, crossManagementChoice,
+      nmpRule, nmpManagement, urinePair, freePsaRule, cslexRule, cslexChoice, cyfraRule,
+      cytokeratinRule, cytokeratinManagement, p53Rule, boneMetastasisRule, progrpChoice,
+      afpL3Rule, tfpiRule, he4Rule, mesotheliomaPurpose, mesotheliomaAid, mesotheliomaManagement,
+      s23Indication, s23Repeat, s23Choice, phiIndication, phiRepeat, phiPsaChoice, phiRatioChoice,
+      nippleRule, her2Rule, apoaIndication, apoaChoice, sil2Rule, nmpParagraph, cslexParagraph,
+      cytokeratinParagraph, mesotheliomaParagraph, s23Paragraph, phiParagraph, apoaParagraph,
+      pancreaticSelectionRule, mesotheliomaEvidenceRule, phiBandRule, pancreaticRiskRule,
+      clause, Context.is, Context.isVariant, item]
+
 def Eligible (c : Context) : Prop :=
   d009Only c ∧ c.performance.item.variant < c.performance.item.variantCount ∧
     Satisfies eligibilityRules c ()
+
+theorem eligible_of_diagnostic (c : Context) (route : d009Only c)
+    (suspected : c.malignancySuspectedFromCareAndNonMarkerTests)
+    (unconfirmed : c.malignancyConfirmed = some false)
+    (episode : EpisodeAvailable c) (noManagement : c.plannedManagementInProgress = some false)
+    (monthlyManagement : Within c (monthly c) .management 0)
+    (remaining : DiagnosticRemainder c) : Eligible c :=
+  ⟨route, remaining.1, by
+    rw [eligibilityRules, satisfies_cons, satisfies_cons]
+    exact ⟨fun _ => Or.inr ⟨suspected, episode, monthlyManagement⟩,
+      fun _ => Or.inr ⟨unconfirmed, noManagement, episode, monthlyManagement⟩, remaining.2⟩⟩
 
 theorem individual_determines (c : Context) (h : Eligible c) :
     DeterminesAt itemRules c.performance.item := item_determines _ h.2.1
@@ -680,7 +725,7 @@ private theorem sample_eligible : Eligible sample := by
   have monthlyManagement : Within sample (monthly sample) .management 0 := by
     exact ⟨_, rfl, by decide, 0, rfl, by decide⟩
   refine ⟨rfl, by decide, ?_⟩
-  simp only [eligibilityRules, satisfies_cons, satisfies_nil, note1, generalRule, btaRule,
+  simp only [eligibilityRules, itemEligibilityRules, satisfies_cons, satisfies_nil, note1, generalRule, btaRule,
     ceaChoice, psaRule, ca125Choice, crossManagementChoice, nmpRule, nmpManagement, urinePair,
     freePsaRule, cslexRule, cslexChoice, cyfraRule, cytokeratinRule, cytokeratinManagement,
     p53Rule, boneMetastasisRule, progrpChoice, afpL3Rule, tfpiRule, he4Rule,

@@ -695,14 +695,20 @@ def metapneumovirusChoice : Rule Context Unit :=
             ((g.members.filter fun q => decide (q.id ∈ ids)).filterMap
               (respiratoryGroup g)).eraseDups.length = 2)
 
+private def otherTiterMembers (c : Context) (g : Combined) : List (Performance RelatedTest) :=
+  g.members.filter fun q =>
+    if c.performance.item = .local .viralTiter then q.item == .local .classSpecificTiter
+    else q.item == .local .viralTiter
+
+private def viralClassRequirements (c : Context) (g : Combined) : Prop :=
+  g.Valid c.performance ∧ (otherTiterMembers c g ≠ [] →
+    ∃ ids, g.selected = some ids ∧ c.performance.id ∈ ids ∧
+      ∀ q ∈ otherTiterMembers c g, q.id ∉ ids)
+
 def viralClassChoice : Rule Context Unit :=
   condition "38/u" "375" "38 ウ" fun c =>
     c.performance.item ∈ [RelatedTest.local .viralTiter, .local .classSpecificTiter] →
-      ∃ g, c.combined = some g ∧ g.Valid c.performance ∧
-        let other := g.members.filter fun q => if c.performance.item = .local .viralTiter then q.item == .local .classSpecificTiter
-          else q.item == .local .viralTiter
-        (other ≠ [] → ∃ ids, g.selected = some ids ∧ c.performance.id ∈ ids ∧
-          ∀ q ∈ other, q.id ∉ ids)
+      ∃ g, c.combined = some g ∧ viralClassRequirements c g
 
 def aspergillusRule : Rule Context Unit :=
   { id := "notice/D012/paragraph/52"
@@ -1121,18 +1127,97 @@ def classSpecificIndication : Rule Context Unit :=
       classEb.holds c () ∧ classMeasles.holds c () ∧ classMumps.holds c () ∧
       classParvovirus.holds c () ∧ classVaricella.holds c ()
 
+private def identifiedAntibody (g : Combined) (q : Performance RelatedTest) : Prop :=
+  q.item = .local .classSpecificTiter →
+    (g.viralTarget q.id).isSome = true ∧
+      (g.antibodyClass q.id = some .igg ∨ g.antibodyClass q.id = some .igm)
+
+private def sameVirusMembers (c : Context) (g : Combined) : List (Performance RelatedTest) :=
+  g.members.filter fun q =>
+    q.item == .local .classSpecificTiter && g.viralTarget q.id == c.target
+
+private def classSpecificRequirements (c : Context) (g : Combined) : Prop :=
+  g.Valid c.performance ∧
+    g.viralTarget c.performance.id = c.target ∧ g.antibodyClass c.performance.id = c.antibodyClass ∧
+    (∀ q ∈ g.members, identifiedAntibody g q) ∧
+    let sameVirus := sameVirusMembers c g
+    (sameVirus.any (fun q => g.antibodyClass q.id == some .igg) = true →
+      sameVirus.any (fun q => g.antibodyClass q.id == some .igm) = true →
+      selectedFrom g sameVirus c.performance 1)
+
 def classSpecificChoice : Rule Context Unit :=
   condition "38/i" "375" "38 イ" fun c =>
-    applies [.classSpecificTiter] c → ∃ g, c.combined = some g ∧ g.Valid c.performance ∧
-      g.viralTarget c.performance.id = c.target ∧ g.antibodyClass c.performance.id = c.antibodyClass ∧
-      (∀ q ∈ g.members, q.item = .local .classSpecificTiter →
-        (g.viralTarget q.id).isSome = true ∧
-          (g.antibodyClass q.id = some .igg ∨ g.antibodyClass q.id = some .igm)) ∧
-      let sameVirus := g.members.filter fun q =>
-        q.item == .local .classSpecificTiter && g.viralTarget q.id == c.target
-      (sameVirus.any (fun q => g.antibodyClass q.id == some .igg) = true →
-        sameVirus.any (fun q => g.antibodyClass q.id == some .igm) = true →
-        selectedFrom g sameVirus c.performance 1)
+    applies [.classSpecificTiter] c → ∃ g, c.combined = some g ∧ classSpecificRequirements c g
+
+/-- 通知(38)イ・ウの確認済み群と採否をそれぞれ保持する。 -/
+structure ClassCotests where
+  antibodies : Combined
+  viral : Combined
+
+def classAntibodyClause : Rule (Context × ClassCotests) Unit :=
+  { id := classSpecificChoice.id, source := classSpecificChoice.source
+    holds := fun (c, groups) _ =>
+      applies [.classSpecificTiter] c → classSpecificRequirements c groups.antibodies }
+
+def classViralClause : Rule (Context × ClassCotests) Unit :=
+  { id := viralClassChoice.id, source := viralClassChoice.source
+    holds := fun (c, groups) _ =>
+      c.performance.item ∈ [RelatedTest.local .viralTiter, .local .classSpecificTiter] →
+        viralClassRequirements c groups.viral }
+
+def ClassCotests.Assessed (c : Context) (groups : ClassCotests) : Prop :=
+  classAntibodyClause.holds (c, groups) () ∧ classViralClause.holds (c, groups) ()
+
+theorem ClassCotests.assessed_same (c : Context) (g : Combined)
+    (h : c.combined = some g) :
+    ClassCotests.Assessed c ⟨g, g⟩ ↔
+      classSpecificChoice.holds c () ∧ viralClassChoice.holds c () := by
+  cases c
+  simp_all [ClassCotests.Assessed, classAntibodyClause, classViralClause,
+    classSpecificChoice, viralClassChoice, condition]
+
+private instance (g : Combined) (p : Performance RelatedTest) : Decidable (g.Valid p) := by
+  haveI := List.decidableBAll (fun q : Performance RelatedTest =>
+    q.site.patient = p.site.patient ∧ q.site.institution = p.site.institution) g.members
+  unfold Combined.Valid
+  infer_instance
+
+private def decideSelection (selected : Option (List Nat)) (allows : List Nat → Prop)
+    [DecidablePred allows] : Decidable (∃ ids, selected = some ids ∧ allows ids) :=
+  match selected with
+  | none => isFalse (by simp)
+  | some ids => decidable_of_iff (allows ids) (by simp)
+
+private instance (c : Context) (g : Combined) : Decidable (viralClassRequirements c g) := by
+  unfold viralClassRequirements
+  haveI : Decidable (∃ ids, g.selected = some ids ∧ c.performance.id ∈ ids ∧
+      ∀ q ∈ otherTiterMembers c g, q.id ∉ ids) :=
+    @decideSelection g.selected _ (fun ids => by
+      haveI := List.decidableBAll (fun q : Performance RelatedTest => q.id ∉ ids)
+        (otherTiterMembers c g)
+      infer_instance)
+  infer_instance
+
+private instance (c : Context) (g : Combined) : Decidable (classSpecificRequirements c g) := by
+  let members := sameVirusMembers c g
+  haveI : Decidable (selectedFrom g members c.performance 1) :=
+    decideSelection g.selected fun ids =>
+      let chosen := ids.filter fun id => members.any fun q => q.id == id
+      chosen.Nodup ∧ chosen.length = 1 ∧ c.performance.id ∈ chosen
+  haveI (q : Performance RelatedTest) : Decidable (identifiedAntibody g q) := by
+    unfold identifiedAntibody
+    infer_instance
+  haveI := List.decidableBAll (identifiedAntibody g) g.members
+  unfold classSpecificRequirements
+  infer_instance
+
+instance (c : Context) (groups : ClassCotests) : Decidable (ClassCotests.Assessed c groups) := by
+  haveI : Decidable (applies [.classSpecificTiter] c) :=
+    decidable_of_iff (c.performance.item = .local .classSpecificTiter) (by simp [applies])
+  change Decidable ((applies [.classSpecificTiter] c → classSpecificRequirements c groups.antibodies) ∧
+    (c.performance.item ∈ [RelatedTest.local .viralTiter, .local .classSpecificTiter] →
+      viralClassRequirements c groups.viral))
+  infer_instance
 
 def classSpecificParagraph : Rule Context Unit :=
   condition "38" "375" "38" fun c =>
@@ -1659,6 +1744,33 @@ def ClassGroup.Assessed (g : ClassGroup) : Prop :=
       pair.1.performance.item = .local .classSpecificTiter ∧ pair.1.target = some pair.2 ∧
       g.anchor.sameSpecimen pair.1.performance = some true ∧ Eligible pair.1
 
+/-- 日次で対応する四対象の項46測定を、独立した併測群で評価する。 -/
+def ClassMeasurementAssessed (anchor : Performance RelatedTest)
+    (groups : Context → ClassCotests) (pair : Context × Target) : Prop :=
+  pair.1.performance.item = .local .classSpecificTiter ∧ pair.1.target = some pair.2 ∧
+    anchor.sameSpecimen pair.1.performance = some true ∧
+    pair.2 ∈ [Target.rubella, .measles, .mumps, .cytomegalovirus] ∧
+    (pair.1.antibodyClass = some .igg ∨ pair.1.antibodyClass = some .igm) ∧
+    ClassCotests.Assessed pair.1 (groups pair.1)
+
+instance (anchor : Performance RelatedTest) (groups : Context → ClassCotests)
+    (pair : Context × Target) : Decidable (ClassMeasurementAssessed anchor groups pair) := by
+  unfold ClassMeasurementAssessed
+  infer_instance
+
+def ClassGroup.SplitAssessed (g : ClassGroup) (groups : Context → ClassCotests) : Prop :=
+  g.measurements ≠ [] ∧ (g.measurements.map (·.1.performance.id)).Nodup ∧
+    (g.measurements.map Prod.snd).Nodup ∧
+    ∀ pair ∈ g.measurements, ClassMeasurementAssessed g.anchor groups pair
+
+instance (g : ClassGroup) (groups : Context → ClassCotests) :
+    Decidable (g.SplitAssessed groups) := by
+  haveI : Decidable (g.measurements ≠ []) :=
+    decidable_of_iff (g.measurements.isEmpty = false) (by cases g.measurements <;> simp)
+  haveI := List.decidableBAll (ClassMeasurementAssessed g.anchor groups) g.measurements
+  unfold ClassGroup.SplitAssessed
+  infer_instance
+
 def ClassGroup.targetCount (g : ClassGroup) : Nat := g.measurements.length
 
 def classGroupBase : Rule ClassGroup Nat :=
@@ -1725,6 +1837,12 @@ def individualExecution (kind : Nat) (i : Item) (c : Context) (p : Nat)
 def viralExecution (kind : Nat) (g : ViralGroup) (p : Nat)
     (_ : g.Assessed) (_ : Satisfies viralRules g p) : Examinations.SpecimenItem :=
   executionItem kind p
+
+theorem class_group_split_determines (g : ClassGroup) (groups : Context → ClassCotests)
+    (_ : g.SplitAssessed groups) : DeterminesAt classGroupRules g := by
+  refine ⟨⟨_, (class_group_legacy_iff g _).mpr rfl⟩, ?_⟩
+  intro a b ha hb
+  exact ((class_group_legacy_iff g a).mp ha).trans ((class_group_legacy_iff g b).mp hb).symm
 
 def classExecution (kind : Nat) (g : ClassGroup) (p : Nat)
     (_ : g.Assessed) (_ : Satisfies classGroupRules g p) : Examinations.SpecimenItem :=
@@ -1860,7 +1978,7 @@ example : nineTargetGroup.Assessed := by
     mycoplasmaChromatographyRule, mycoplasmaFluorescenceRule, mycoplasmaSelection,
     isMycoplasma, ureaseRule, stoolAntigenRule, isRotavirus, pyloriRule, pyloriMethodRule,
     pyloriReferenceRule, viralParagraph, viralIndication, pyloriAntibodyRule, htlvRule,
-    influenzaChoice, metapneumovirusChoice, isFluTarget, pneumoniaeChoice, viralClassChoice,
+    influenzaChoice, metapneumovirusChoice, isFluTarget, pneumoniaeChoice, viralClassChoice, viralClassRequirements, otherTiterMembers,
     aspergillusRule, toxoplasmaChoice, hivClinicalRule, hivNeonatalRule, hivLiverRule, hivDigestiveRule,
     hivSurgeryRule, historicalBranch, hivTransfusionRule, hivFollowUpRule, hivOtherInstitutionRule,
     hivMethodRule, isHivScreening, Combined.Valid, Performance.sameSpecimen, Performance.sameGroup]
@@ -1891,7 +2009,7 @@ example : PermitsRate .influenzaAntigen (influenzaSample 48) 132 := by
     stsRule, mycoplasmaAntibodyRule, mycoplasmaChromatographyRule, mycoplasmaFluorescenceRule,
     mycoplasmaSelection, isMycoplasma, ureaseRule, stoolAntigenRule, isRotavirus, pyloriRule,
     pyloriMethodRule, pyloriReferenceRule, viralParagraph, viralIndication, pyloriAntibodyRule,
-    htlvRule, influenzaChoice, pneumoniaeChoice, metapneumovirusChoice, viralClassChoice,
+    htlvRule, influenzaChoice, pneumoniaeChoice, metapneumovirusChoice, viralClassChoice, viralClassRequirements, otherTiterMembers,
     aspergillusRule, toxoplasmaChoice, hivClinicalRule, hivNeonatalRule, hivLiverRule,
     hivDigestiveRule, hivSurgeryRule, historicalBranch, hivTransfusionRule, hivFollowUpRule,
     hivOtherInstitutionRule, hivMethodRule, isHivScreening, influenzaSample, withoutPartners,
@@ -1923,12 +2041,13 @@ example : classSampleGroup.Assessed := by
     stsRule, mycoplasmaAntibodyRule, mycoplasmaChromatographyRule, mycoplasmaFluorescenceRule,
     mycoplasmaSelection, isMycoplasma, ureaseRule, stoolAntigenRule, isRotavirus, pyloriRule,
     pyloriMethodRule, pyloriReferenceRule, viralParagraph, viralIndication, pyloriAntibodyRule,
-    htlvRule, influenzaChoice, metapneumovirusChoice, pneumoniaeChoice, viralClassChoice,
+    htlvRule, influenzaChoice, metapneumovirusChoice, pneumoniaeChoice, viralClassChoice, viralClassRequirements, otherTiterMembers,
     aspergillusRule, toxoplasmaChoice, hivClinicalRule, hivNeonatalRule, hivLiverRule,
     hivDigestiveRule, hivSurgeryRule, historicalBranch, hivTransfusionRule, hivFollowUpRule,
     hivOtherInstitutionRule, hivMethodRule, isHivScreening, Combined.Valid,
     Performance.sameSpecimen, Performance.sameGroup, classHerpes, classRubella, classCmv,
-    classEb, classMeasles, classMumps, classParvovirus, classVaricella, classTargetRule, iggOrIgm]
+    classEb, classMeasles, classMumps, classParvovirus, classVaricella, classTargetRule, iggOrIgm,
+    classSpecificRequirements, sameVirusMembers, identifiedAntibody]
 
 example : Satisfies classGroupRules classSampleGroup 400 :=
   (class_group_legacy_iff ..).mpr rfl

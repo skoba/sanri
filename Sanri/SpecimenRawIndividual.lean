@@ -11,11 +11,16 @@ structure Individual where
   private mk ::
   performance : Performance SpecimenJudgment.Test
   points : Nat
-  plasmaPanelItem : Option D006PlasmaPanel.DrawItem := none
+  plasmaMeasurement : Option { m : D006PlasmaPanel.DrawMeasurement //
+    { m.assessment.performance with item := performance.item } = performance ∧
+      m.assessment.points = points } := none
   selectionKey : Option SpecimenSelectionInventory.ItemKey := none
   rapidListed : Option Bool := none
 
 namespace Individual
+
+def plasmaPanelItem (i : Individual) : Option D006PlasmaPanel.DrawItem :=
+  i.plasmaMeasurement.map (·.val.assessment.performance.item)
 
 private def fromRule {Context Result Item : Type} (row : Performance Item)
     (test : SpecimenJudgment.Test) (ctx : Context) (rules : List (Rule Context Result))
@@ -81,9 +86,9 @@ def d006_11 (c : D006GeneTests.Fusion.Context) (row : Performance Unit)
 
 def d006_12 (c : D006GeneTests.Egfr.Context) (r : D006GeneTests.Egfr.Result)
     (eligible : D006GeneTests.Egfr.Eligible c) (scheduled : D006GeneTests.Egfr.scheduled c = some r) : Individual :=
-  { fromRule c.performance D006GeneTests.Egfr.judgmentTest c D006GeneTests.Egfr.rules r (·.total)
-      ((D006GeneTests.Egfr.satisfies_iff _ _).mpr ⟨eligible, scheduled⟩) with
-    plasmaPanelItem := some .egfr }
+  let valid := (D006GeneTests.Egfr.satisfies_iff c r).mpr ⟨eligible, scheduled⟩
+  { fromRule c.performance D006GeneTests.Egfr.judgmentTest c D006GeneTests.Egfr.rules r (·.total) valid with
+    plasmaMeasurement := some ⟨.egfr c r valid, rfl, rfl⟩ }
 
 def d006_13 (c : D006GeneTests.ResidualDisease.Context)
     (eligible : D006GeneTests.ResidualDisease.Eligible c) : Individual :=
@@ -165,11 +170,11 @@ def d006_26 (c : D006Targeted.StructuralVariation.Context) (row : Performance Un
     D006Targeted.StructuralVariation.rules D006Targeted.Item.structuralVariation.points id
     ((D006Targeted.StructuralVariation.satisfies_iff _ _).mpr ⟨rfl, eligible⟩)
 
-def d006_27 (c : D006PlasmaPanel.Context) (_eligible : D006PlasmaPanel.Eligible c) : Individual :=
+def d006_27 (c : D006PlasmaPanel.Context) (eligible : D006PlasmaPanel.Eligible c) : Individual :=
   { fromRule c.performance (D006PlasmaPanel.judgmentTest c.performance.item)
       c.performance.item D006PlasmaPanel.individualRules c.performance.item.points id
       ((D006PlasmaPanel.individual_iff _ _).mpr rfl) with
-    plasmaPanelItem := some (.panel c.performance.item) }
+    plasmaMeasurement := some ⟨.panel c eligible, rfl, rfl⟩ }
 
 /-- 個別のD006-12評価を、同じ文脈を確認した採血群の評価に射影する。 -/
 theorem d006_12_member_points (d : D006PlasmaPanel.Draw)
