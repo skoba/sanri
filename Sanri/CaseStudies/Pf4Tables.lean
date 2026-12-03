@@ -74,6 +74,26 @@ theorem notice_does_not_imply_pair :
   · simp [ThreeMeasured, two, igg, mixed]
   · simp [table, pairLimits, symmetricIn, symmetric, observation, two, igg, mixed]
 
+/-- 三方式が同時に測定された合成例では、通知の主検査制約が観測した一対を含意する。 -/
+theorem notice_implies_pair_on_three (chosen : List (Performance D011.Item))
+    (within : ∀ p ∈ chosen, p ∈ three.series)
+    (selection : NoticeSelection three chosen) : table.holds three chosen := by
+  obtain ⟨main, choice⟩ := selection
+  have measured : ThreeMeasured three := by simp [ThreeMeasured, three, igg, mixed, qualitative]
+  have incompatible : ¬ ((∃ p ∈ chosen, p.item = .pf4IgG) ∧
+      (∃ p ∈ chosen, p.item = .pf4IgGmA)) := by
+    rintro ⟨⟨a, ha, hIgG⟩, ⟨b, hb, hMixed⟩⟩
+    have aWithin := within a ha
+    have bWithin := within b hb
+    simp [three] at aWithin bWithin
+    rcases aWithin with rfl | rfl | rfl <;>
+      rcases bWithin with rfl | rfl | rfl <;>
+      simp [igg, mixed, qualitative] at hIgG hMixed
+    have first := choice igg ha measured
+    have last := choice mixed hb measured
+    simp [igg, mixed, first] at last
+  simpa [table, pairLimits, symmetricIn, symmetric, observation, three] using incompatible
+
 /-- 三方式を同時に実施すると、表の一対だけでは通知の主検査制約を含意しない。 -/
 theorem pair_does_not_imply_notice :
     ConfirmedSeries three ∧

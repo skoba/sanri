@@ -1675,6 +1675,8 @@ def main():
                         help="inventory 内に保存した FeeLedger.lean の出力ファイル名")
     parser.add_argument("--check-projection", action="store_true",
                         help="登録版からの射影と Lean の事例定数を照合する")
+    parser.add_argument("--review-3a-5h", action="store_true",
+                        help="3a-5gの固定分母を再分類し、別のローカル報告を出す")
     options = parser.parse_args()
     backlog = read_index("specimen-backlog.json")
     require(backlog["revision_as_of"] == DAY.isoformat(), "通知索引の基準日が異なる")
@@ -1936,6 +1938,20 @@ def main():
         print(json.dumps(projection, ensure_ascii=False))
         require(all(status == MATCH for status in projection["cases"].values()),
                 "検体検査の事例射影が Lean の観測値と異なる")
+    if options.review_3a_5h:
+        from .pdf_sources import PRIMARY_SOURCE
+        from .specimen_reclassification import review
+
+        primary = verified_pdf_pages(NOTICE_PDF.with_name("ika-primary.pdf"), PRIMARY_SOURCE["sha256"])
+        require(len(primary) >= 212, "登録告示の該当頁を抽出できない")
+        variants = read_index("3a-5h-variants.json")
+        require(variants["as_of"] == DAY.isoformat(), "検査種類レビューの基準日が異なる")
+        result = review(tables, mapping, records_by_code, read_index("3a-5f-reverse-review.json"),
+                        read_index("3a-5f-frequency-review.json"), variants)
+        result.update(as_of=DAY.isoformat(), master_source=report["master_source"],
+                      table_source=report["table_source"])
+        _write(INVENTORY / "3a-5h-reclassification.json",
+               json.dumps(result, ensure_ascii=False, indent=2) + "\n")
     report["electronic_to_lean"]["inclusion"] = pack_inclusion(tables["inclusion"])
     path = INVENTORY / "specimen-external-audit.json"
     _write(path, json.dumps(report, ensure_ascii=False, separators=(",", ":")) + "\n")

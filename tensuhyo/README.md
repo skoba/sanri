@@ -183,6 +183,16 @@ git check-ignore tensuhyo/inventory/specimen-projection-absence.json tensuhyo/in
 
 特例のレビューでは、通常監査にも原本と既存Lean制約の対応、残る理由型が出ます。同じ告示項に別種が含まれる3行はローカルの `inventory/specimen-exception-variants.json` で、確認したコードから `tumor_reselection`、`sars_repeat`、`hbv_purpose` への対応を保持します。個別対応がないときは当該行を未判定に保持します。D004-2(7)・D011(4)ウの追加判定は `reviewed_partial_scopes` 欄にあります。工程3a-5fまでのローカル追加照合も含む件数は検証状況に記録します。[検証状況](../docs/validation-status.md#検体検査の外部照合工程3a-5)
 
+工程3a-5hでは、3a-5fの `inventory/3a-5f-reverse-review.json` と `inventory/3a-5f-frequency-review.json` を保持します。検査種類を原本で確認した `inventory/3a-5h-variants.json` には基準日の `as_of`、`notice/D023/paragraph/25` に対象コードの配列、`notice/D006-27/paragraph/4/i` に確認した二つのコードの組の配列を記録します。告示項内のほかの検査種類を区別し、通知の検体・検査法と基準日マスターを確認した入力です。
+
+```sh
+lake env lean tools/FeeLedger.lean > tensuhyo/inventory/specimen-lean-ledger.json
+python3 -m tools.audit_specimen --lean-ledger specimen-lean-ledger.json --check-projection --review-3a-5h
+git check-ignore tensuhyo/inventory/3a-5h-{variants,reclassification}.json
+```
+
+`inventory/3a-5h-reclassification.json` の `before` はローカル追加照合込みの3a-5g、`after` は今回の分類、`remaining` は情報不足の理由別件数、`rows` は固定分母の行別判定です。各行にコード、表の単位・方向・特例、原本行の位置と確認した根拠を保持します。
+
 ## 残尿測定の限定的なCSV照合
 
 リポジトリのルートから実行します。対象コード・診療日・本文の共有上限と出典は、呼出元が確認して明示する入力です。スクリプト自身が本文やコード対応を公的資料から証明するわけではありません。
