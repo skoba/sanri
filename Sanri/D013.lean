@@ -307,6 +307,76 @@ theorem bundle_determines : DeterminesOn DrawGroup.Assessed bundleRules := by
   exact ⟨⟨p, (bundle_iff _ _).mpr rfl⟩, fun x y hx hy =>
     ((bundle_iff _ _).mp hx).trans ((bundle_iff _ _).mp hy).symm⟩
 
+/-- 注の件数を数える群と、所定点数を算定する採用群を分けた読み。 -/
+structure SplitBundle where
+  counted : DrawGroup
+  payable : DrawGroup
+
+def splitBundleNote : Rule SplitBundle Nat :=
+  ⟨"interpretation/D013/note/payable-sum",
+    ⟨.manualInterpretation, "告示第69号別表第一・保医発0305第6号別添1",
+      "令和8年度改定・通知2026-10-07訂正後", "告示PDF186頁 D013注・通知PDF379頁 D013(5)(6)(8)",
+      .transcribed, some "https://www.mhlw.go.jp/content/12400000/001757385.pdf#page=379"⟩,
+    fun g p => g.counted.count < 3 → p = g.payable.standardSum⟩
+
+private def countClause (r : Rule DrawGroup Nat) : Rule SplitBundle Nat :=
+  ⟨r.id, r.source, fun g p => r.holds g.counted p⟩
+
+def splitBundleRules :=
+  [splitBundleNote, countClause bundleThree, countClause bundleFour, countClause bundleFiveOrMore]
+
+theorem split_bundle_iff (g : SplitBundle) (p : Nat) :
+    Satisfies splitBundleRules g p ↔
+      p = SpecimenTests.groupedBase .hepatitis g.counted.count g.payable.standardSum := by
+  simp only [splitBundleRules, satisfies_cons, satisfies_nil, and_true, splitBundleNote,
+    countClause, bundleThree, bundleFour, bundleFiveOrMore, SpecimenTests.groupedBase,
+    threeItemPoints, fourItemPoints, fiveOrMorePoints]
+  split
+  · omega
+  · split
+    · omega
+    · split <;> omega
+
+theorem split_bundle_agrees (g : DrawGroup) (p : Nat) :
+    Satisfies splitBundleRules ⟨g, g⟩ p ↔ Satisfies bundleRules g p :=
+  (split_bundle_iff _ _).trans (bundle_iff _ _).symm
+
+theorem split_bundle_determines (g : SplitBundle) : DeterminesAt splitBundleRules g := by
+  exact ⟨⟨_, (split_bundle_iff g _).mpr rfl⟩, fun _ _ hp hq =>
+    ((split_bundle_iff _ _).mp hp).trans ((split_bundle_iff _ _).mp hq).symm⟩
+
+/-- 実施件数の群にも必要な、一採血・項目範囲・項目の一意性。 -/
+def DrawGroup.Countable (g : DrawGroup) : Prop :=
+  g.tests ≠ [] ∧ (g.tests.map Context.item).Nodup ∧
+    ∀ c ∈ g.tests, g.anchor.sameDraw c.performance = some true ∧
+      3 ≤ c.item.number ∧ c.item.number ≤ 14
+
+theorem DrawGroup.assessed_of_countable (g : DrawGroup) (h : g.Countable)
+    (eligible : ∀ c ∈ g.tests, Eligible c) : g.Assessed :=
+  ⟨h.1, h.2.1, fun c hc => ⟨eligible c hc, h.2.2 c hc⟩⟩
+
+/-- 採用側の相手一覧は同時性を確認できる反対項目だけを制約する。 -/
+theorem single_choice_of_checked (a b : Item) (c : Context) (rows : List (Performance Item))
+    (listed : c.otherPayableLocal = some rows)
+    (checked : ∀ r ∈ rows, ((c.item = a ∧ r.item = b) ∨ (c.item = b ∧ r.item = a)) →
+      c.performance.simultaneousWith r = some false) : SingleChoice a b c :=
+  fun _ opposite => ⟨rows, listed, fun r hr eq => checked r hr (eq.symm ▸ opposite)⟩
+
+theorem daily_eligible (c : Context)
+    (item : c.item ∈ [.hbeAntigen, .hbeAntibody, .hcvAntibody, .hbcAntibody, .hbcIgM,
+      .haAntibody, .haIgM])
+    (screen : c.item = .hbcAntibody → c.reactorScreenBeforeTreatment = some false)
+    (hb : SingleChoice .hbcAntibody .hbcIgM c) (ha : SingleChoice .haAntibody .haIgM c) :
+    Eligible c := by
+  unfold Eligible
+  simp only [eligibilityRules, satisfies_cons, satisfies_nil, and_true, antigenMethod,
+    antibodyMethod, reactivationScreen, coreMethod, hbCoreChoice, haChoice, serotype,
+    coreRelatedAntigen, genotype]
+  refine ⟨?_, ?_, ?_, ⟨?_, ?_⟩, hb, ha, ?_, ?_, ?_⟩ <;>
+    generalize eq : c.item = i at item ⊢
+  all_goals
+    cases i <;> simp_all [screeningItems]
+
 def judgmentTest (i : Item) : SpecimenJudgment.Test :=
   { major := 13, number := i.number, ordinaryCategory := .immunological }
 

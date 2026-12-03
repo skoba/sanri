@@ -165,8 +165,11 @@ structure Input where
   cholesterolReading : Option CotestReading := none
   proteinReading : Option CotestReading := none
   ketoneReading : Option CotestReading := none
-  /-- D013注の項目数と単価合計に、併施選択で除外した実施を含めるか。 -/
+  /-- D013注の件数に併施選択で除外した実施を含めるか。 -/
   hepatitisCountReading : Option HepatitisCountReading := none
+  /-- 採用したHBc抗体についてD013(3)の治療前スクリーニングに当たるか。
+  この日次経路では確認済みの非該当を扱う。 -/
+  hepatitisReactivation : Nat → Option Bool := fun _ => none
   coverage : SpecimenJudgment.Test → SpecimenJudgment.IncludedTest
   excludedJudgmentCandidate : Option Bool
   /-- 当日の実施IDに対応する確認済みの加算条件。none は候補なしを確認済み。 -/
@@ -1835,16 +1838,50 @@ theorem hepatitis_performed_output (g : HepatitisCounting) (p : Nat)
     have bound : 3 ≤ g.performedGroup.count := by omega
     split <;> (try split) <;> (try split) <;> simp_all <;> omega
 
-private def hepatitisBundleEvaluation (g : HepatitisCounting) (reading : HepatitisCountReading)
-    (count : Nat) : BundleEvaluation :=
-  .ofRules D013.bundleRules (g.group reading)
-    ((g.group reading).Assessed ∧ count = (g.group reading).count ∧
-      ((g.group reading).count < 3 → g.retainedGroup.standardSum = (g.group reading).standardSum))
-    id (SpecimenTests.groupedBase .hepatitis count g.retainedGroup.standardSum)
-    (fun h => D013.bundle_determines (g.group reading) h.1)
-    (fun h p hp => h.2.1 ▸ (show p = g.points reading from match reading with
-      | .retained => (hepatitis_retained_output g p).mp hp
-      | .performed => (hepatitis_performed_output g p h.2.2).mp hp))
+def HepatitisCounting.split (g : HepatitisCounting) (reading : HepatitisCountReading) :
+    D013.SplitBundle :=
+  ⟨g.group reading, g.retainedGroup⟩
+
+def HepatitisCounting.Assessed (g : HepatitisCounting) (reading : HepatitisCountReading) : Prop :=
+  g.retainedGroup.Assessed ∧ (g.group reading).Countable
+
+private def hepatitisBundleEvaluation (g : HepatitisCounting) (reading : HepatitisCountReading) :
+    BundleEvaluation :=
+  .rate D013.splitBundleRules (g.split reading) True (g.points reading)
+    (fun _ => D013.split_bundle_determines _) (D013.split_bundle_iff _)
+
+private def hepatitisCountable (g : D013.DrawGroup) : Option { _value : Unit // g.Countable } := do
+  let checked := fun c : D013.Context => g.anchor.sameDraw c.performance = some true ∧
+    3 ≤ c.item.number ∧ c.item.number ≤ 14
+  haveI := List.decidableBAll checked g.tests
+  if h : g.tests.length ≠ 0 ∧ (g.tests.map D013.Context.item).Nodup ∧
+      (∀ c ∈ g.tests, checked c) then
+    return ⟨(), (fun eq => h.1 (congrArg List.length eq)), h.2.1, h.2.2⟩
+  else none
+
+private def hepatitisRetained (c : Input) (rows : List (Performance D013.Item))
+    (p : Performance D013.Item) : Option { ctx : D013.Context // D013.Eligible ctx } := do
+  let ctx : D013.Context :=
+    { performance := p, reactorScreenBeforeTreatment := c.hepatitisReactivation p.id,
+      otherPayableLocal := some rows }
+  let checked := fun (a b : D013.Item) (r : Performance D013.Item) =>
+    ((ctx.item = a ∧ r.item = b) ∨ (ctx.item = b ∧ r.item = a)) →
+      p.simultaneousWith r = some false
+  haveI (a b : D013.Item) := List.decidableBAll (checked a b) rows
+  if h : ctx.item ∈ [.hbeAntigen, .hbeAntibody, .hcvAntibody, .hbcAntibody, .hbcIgM,
+        .haAntibody, .haIgM] ∧
+      (ctx.item = .hbcAntibody → ctx.reactorScreenBeforeTreatment = some false) ∧
+      (∀ r ∈ rows, checked .hbcAntibody .hbcIgM r) ∧
+      (∀ r ∈ rows, checked .haAntibody .haIgM r) then
+    return ⟨ctx, D013.daily_eligible ctx h.1 h.2.1
+      (D013.single_choice_of_checked _ _ _ rows rfl h.2.2.1)
+      (D013.single_choice_of_checked _ _ _ rows rfl h.2.2.2)⟩
+  else none
+
+private def hepatitisPerformance (p : Performance Item) : Option (Performance D013.Item) :=
+  match p.item with
+  | .hepatitis i => some { p with item := i }
+  | _ => none
 
 /-- 条項ごとの確認済みの併測単位に日次の共通採否を射影する。 -/
 private def Input.classCotest (c : Input) (choices : List GroupChoice)
@@ -1977,7 +2014,8 @@ inductive DailyBundle where
   | endocrine (items : List D008.BundleItem)
   | marker (group : D009.Bundle) (eligible : group.Eligible)
   | rh (group : D011.Context) (eligible : D011.Eligible group)
-  | hepatitis (group : HepatitisCounting) (reading : HepatitisCountReading) (count : Nat)
+  | hepatitis (group : HepatitisCounting) (reading : HepatitisCountReading)
+      (assessed : group.Assessed reading)
   | ige (group : D015.IgeDraw) (assessed : group.Assessed)
   | viral (group : D012.ViralGroup) (assessed : group.Assessed)
   | classTiter (group : D012.ClassGroup) (cotests : D012.Context → D012.ClassCotests)
@@ -2005,7 +2043,7 @@ def DailyBundle.evaluation : DailyBundle → BundleEvaluation
   | .rh g eligible =>
     .rate D011.rules g True g.performance.item.points
       (fun _ => D011.determines g eligible) (D011.rate_iff g)
-  | .hepatitis g reading count => hepatitisBundleEvaluation g reading count
+  | .hepatitis g reading _ => hepatitisBundleEvaluation g reading
   | .ige g assessed =>
     .rate D015.igeRules g True (SpecimenTests.groupedBase .specificIgE g.tests.length 0)
       (fun _ => D015.ige_determines g assessed) (D015.ige_legacy_iff g)
@@ -2030,13 +2068,13 @@ def DailyBundle.evaluation : DailyBundle → BundleEvaluation
       (fun _ => D006PlasmaPanel.determines_draw draw xs assessed)
       (fun _ _ h => congrArg D006PlasmaPanel.DrawPoints.total ((D006PlasmaPanel.bundle_iff _ _).mp h))
 
-/-- 現行の日次包括成分ではD013の件数解釈だけが別の区分側前提を持つ。 -/
+theorem DailyBundle.prerequisite (e : DailyBundle) : e.evaluation.prerequisite := by
+  cases e <;> exact trivial
+
 theorem DailyBundle.prerequisite_of_non_hepatitis (e : DailyBundle)
-    (h : ∀ group reading count, e ≠ .hepatitis group reading count) :
-    e.evaluation.prerequisite := by
-  cases e <;> first
-  | exact trivial
-  | exact False.elim (h _ _ _ rfl)
+    (_ : ∀ group reading assessed, e ≠ .hepatitis group reading assessed) :
+    e.evaluation.prerequisite :=
+  e.prerequisite
 
 def DailyBundle.points (b : DailyBundle) : Nat := b.evaluation.points
 
@@ -2189,22 +2227,19 @@ def Input.extraBundleGroup (c : Input) (choices : List GroupChoice)
     | .hepatitis item =>
       let reading ← if performed.length == members.length then some .retained
         else c.hepatitisCountReading
-      let typed := members.filterMap fun p => match p.item with
-        | .hepatitis i => some ({ p with item := i } : Performance D013.Item)
-        | _ => none
-      if !distinctItems typed then none else
-        let rows := typed.map fun p => ({ performance := p } : D013.Context)
-        let draw ← hepatitisDraw { anchor with item := item } rows
-        let performedRows := performed.filterMap fun p => match p.item with
-          | .hepatitis i => some ({ performance := { p with item := i } } : D013.Context)
-          | _ => none
-        let grouped : HepatitisCounting := ⟨draw, ⟨draw.anchor, performedRows⟩⟩
-        let performedItems := performedRows.map D013.Context.item
-        let count := match reading with
-          | .retained => members.length
-          | .performed => performed.length
-        if count != draw.count && performedItems.eraseDups != performedItems then none
-        else some [.hepatitis grouped reading count]
+      let typed ← members.mapM hepatitisPerformance
+      let allTyped ← performed.mapM hepatitisPerformance
+      let payable := (c.rows.filterMap hepatitisPerformance).filter fun p => retained choices p.id
+      let assessed ← typed.mapM (hepatitisRetained c payable)
+      let draw : D013.DrawGroup := ⟨{ anchor with item := item }, assessed.map Subtype.val⟩
+      let performedDraw : D013.DrawGroup := ⟨draw.anchor, allTyped.map fun p => { performance := p }⟩
+      let grouped : HepatitisCounting := ⟨draw, performedDraw⟩
+      let structureChecked ← hepatitisCountable draw
+      let counted ← hepatitisCountable (grouped.group reading)
+      return [.hepatitis grouped reading ⟨draw.assessed_of_countable structureChecked.property (by
+        intro ctx member
+        obtain ⟨entry, _, rfl⟩ := List.mem_map.mp member
+        exact entry.property), counted.property⟩]
     | .specificIge antigen =>
       let antigen ← antigen
       let tail ← rest.mapM fun p => do
@@ -2838,11 +2873,36 @@ theorem scope_marker_bundle_points (c : Input) (selected : Option (List Nat))
     ⟨(DailyBundle.marker g eligible).points, (projected _ member).1,
       (D009.bundle_iff _ _).mpr rfl, fun _ h => (D009.bundle_iff _ _).mp h⟩⟩
 
+/-- 日次に採用したD013の点数は、確認した件数の読みの下で区分側規則の一意解になる。 -/
+theorem scope_hepatitis_bundle_points (c : Input) (selected : Option (List Nat))
+    (scope : c.Scope selected) :
+    ∃ raw execution, c.confirmDay selected = some (raw, execution) ∧
+      ∀ g reading (assessed : HepatitisCounting.Assessed g reading),
+        DailyBundle.hepatitis g reading assessed ∈ execution.bundles →
+        ∃ points ∈ execution.points, Satisfies D013.splitBundleRules (g.split reading) points ∧
+          ∀ other, Satisfies D013.splitBundleRules (g.split reading) other → other = points := by
+  obtain ⟨raw, execution, output, _, projected⟩ := scope_bundle_points c selected scope
+  exact ⟨raw, execution, output, fun g reading assessed member =>
+    ⟨(DailyBundle.hepatitis g reading assessed).points, (projected _ member).1,
+      (D013.split_bundle_iff _ _).mpr rfl, fun _ h => (D013.split_bundle_iff _ _).mp h⟩⟩
+
+theorem scope_all_bundle_points (c : Input) (selected : Option (List Nat)) (scope : c.Scope selected) :
+    ∃ raw execution, c.confirmDay selected = some (raw, execution) ∧
+      c.prepare selected =
+        some ({ raw with execution := execution.points.map fixedCharge }, execution.points) ∧
+      ∀ e ∈ execution.bundles, e.points ∈ execution.points ∧
+        DeterminesAt e.evaluation.rules e.evaluation.group ∧
+        ∀ p, (∃ r, Satisfies e.evaluation.rules e.evaluation.group r ∧ e.evaluation.project r = p) ↔
+          p = e.points := by
+  obtain ⟨raw, execution, output, prepared, projected⟩ := scope_bundle_points c selected scope
+  exact ⟨raw, execution, output, prepared, fun e member =>
+    ⟨(projected e member).1, (projected e member).2 e.prerequisite⟩⟩
+
 inductive ResolvedBundle where
-  | viral | autoantibody | coagulation | classTiter | plasmaPanel | marker
+  | viral | autoantibody | coagulation | classTiter | plasmaPanel | marker | hepatitis
   deriving DecidableEq, Repr
 
-def resolvedBundles : List ResolvedBundle := [.viral, .autoantibody, .coagulation, .classTiter, .plasmaPanel, .marker]
+def resolvedBundles : List ResolvedBundle := [.viral, .autoantibody, .coagulation, .classTiter, .plasmaPanel, .marker, .hepatitis]
 
 theorem resolved_bundle_coverage :
     resolvedBundles.Nodup ∧ ∀ group : ResolvedBundle, group ∈ resolvedBundles := by
@@ -3018,6 +3078,21 @@ theorem determines (c : Input) (selected : Option (List Nat)) (scope : c.Scope s
   rw [hd] at hd'
   cases Option.some.inj hd'
   exact unique _ ho
+
+/-- 採否を固定した日次内訳と、その包括成分の区分側の解をあわせて確定する。 -/
+theorem determines_with_bundle_points (c : Input) (selected : Option (List Nat))
+    (scope : c.Scope selected) :
+    ∃ r raw execution, c.Permits selected r ∧ (∀ other, c.Permits selected other → other = r) ∧
+      c.confirmDay selected = some (raw, execution) ∧
+      c.prepare selected =
+        some ({ raw with execution := execution.points.map fixedCharge }, execution.points) ∧
+      ∀ e ∈ execution.bundles, e.points ∈ execution.points ∧
+        DeterminesAt e.evaluation.rules e.evaluation.group ∧
+        ∀ p, (∃ x, Satisfies e.evaluation.rules e.evaluation.group x ∧ e.evaluation.project x = p) ↔
+          p = e.points := by
+  obtain ⟨r, permitted, unique⟩ := determines c selected scope
+  obtain ⟨raw, execution, confirmed⟩ := scope_all_bundle_points c selected scope
+  exact ⟨r, raw, execution, permitted, unique, confirmed⟩
 
 def Input.Allowed (c : Input) (r : Breakdown) : Prop :=
   ∃ selected, c.Scope selected ∧ c.Permits selected r
@@ -3531,7 +3606,8 @@ private def generatedGroupsDay : Input :=
     rows := sevenCategoryDay.rows ++ newRows
     cholesterolReading := some .day
     ketoneReading := some .day
-    hepatitisCountReading := some .retained }
+    hepatitisCountReading := some .retained
+    hepatitisReactivation := fun id => if id == 93 then some false else none }
 
 example :
     let rows : List (Performance Item) :=
@@ -5145,6 +5221,72 @@ private def splitClassTiterDay : Input :=
     selectionKeep := fun id => some (id != 1) }
 
 example : breakdownSummary splitClassTiterDay none = some ([200, 200], 144, [], 544) := by decide
+
+private def hepatitisBundlePoint? : DailyBundle → Option Nat
+  | .hepatitis g reading assessed => some (DailyBundle.hepatitis g reading assessed).points
+  | _ => none
+
+private theorem hepatitis_boundary (c : Input) (selected : Option (List Nat)) (p : Nat)
+    (scope : c.Scope selected)
+    (points : (c.confirmDay selected).map
+      (fun (_, e) => e.bundles.filterMap hepatitisBundlePoint?) = some [p]) :
+    ∃ raw e g reading, ∃ assessed : HepatitisCounting.Assessed g reading,
+      c.confirmDay selected = some (raw, e) ∧ DailyBundle.hepatitis g reading assessed ∈ e.bundles ∧
+      p ∈ e.points ∧ Satisfies D013.splitBundleRules (g.split reading) p ∧
+      ∀ other, Satisfies D013.splitBundleRules (g.split reading) other → other = p := by
+  obtain ⟨raw, e, output, certified⟩ := scope_hepatitis_bundle_points c selected scope
+  rw [output] at points
+  have listed : e.bundles.filterMap hepatitisBundlePoint? = [p] := Option.some.inj points
+  have member : p ∈ e.bundles.filterMap hepatitisBundlePoint? := by simp [listed]
+  obtain ⟨bundle, included, point⟩ := List.mem_filterMap.mp member
+  cases bundle <;> simp [hepatitisBundlePoint?] at point
+  rename_i g reading assessed
+  obtain ⟨q, paid, rate, unique⟩ := certified g reading assessed included
+  have eq : q = p := ((D013.split_bundle_iff _ _).mp rate).trans point
+  subst q
+  exact ⟨raw, e, g, reading, assessed, output, included, paid, rate, unique⟩
+
+private def hepatitisBoundaryDay (n : Nat) : Input :=
+  let items : List D013.Item := [.hbeAntigen, .hbeAntibody, .hcvAntibody, .hbcIgM, .haIgM]
+  { base with rows := (items.take n).zipIdx.map fun (item, id) =>
+      { id, site, item := .hepatitis item, draw := some 1 } }
+
+private def hepatitisSelectionDay (n : Nat) (reading : HepatitisCountReading) : Input :=
+  { base with
+    rows := ((generatedGroupsDay.rows.filter fun row => [93, 94, 95].contains row.id).take n)
+    hepatitisCountReading := some reading
+    hepatitisReactivation := generatedGroupsDay.hepatitisReactivation }
+
+example := hepatitis_boundary (hepatitisBoundaryDay 2) none 196 (by synthetic_scope) (by decide)
+example := hepatitis_boundary (hepatitisBoundaryDay 3) none 290 (by synthetic_scope) (by decide)
+example := hepatitis_boundary (hepatitisBoundaryDay 4) none 360 (by synthetic_scope) (by decide)
+example := hepatitis_boundary (hepatitisBoundaryDay 5) none 425 (by synthetic_scope) (by decide)
+example := hepatitis_boundary (hepatitisSelectionDay 3 .retained) (some [93]) 228
+  (by synthetic_scope) (by decide)
+example := hepatitis_boundary (hepatitisSelectionDay 3 .performed) (some [93]) 290
+  (by synthetic_scope) (by decide)
+example := hepatitis_boundary (hepatitisSelectionDay 2 .performed) (some [93]) 130
+  (by synthetic_scope) (by decide)
+
+-- 二実施・一採用の成功日で、旧規則の実施群の解と日次の点数を比較する。
+example :
+    ((hepatitisSelectionDay 2 .performed).confirmDay (some [93])).map (fun (_, e) =>
+      e.bundles.filterMap fun
+        | .hepatitis g .performed assessed =>
+          some (g.performedGroup.count, g.retainedGroup.count,
+            SpecimenTests.groupedBase .hepatitis g.performedGroup.count g.performedGroup.standardSum,
+            (DailyBundle.hepatitis g .performed assessed).points)
+        | _ => none) = some [(2, 1, 276, 130)] := by decide
+
+example :
+    let day : Input := hepatitisSelectionDay 2 .performed
+    ({ day with hepatitisCountReading := none }).prepare (some [93]) = none ∧
+    ({ day with hepatitisReactivation := fun _ => none }).prepare (some [93]) = none ∧
+    ({ day with rows := day.rows.map fun (row : Performance Item) => { row with draw := none } }).prepare (some [93]) =
+      none ∧
+    ({ day with rows := day.rows.map fun (row : Performance Item) =>
+      if row.id = 93 then { row with simultaneous := none } else row }).prepare (some [93]) =
+      none := by decide
 
 private def classBundlePoint? : DailyBundle → Option Nat
   | .classTiter g cotests assessed => some (DailyBundle.classTiter g cotests assessed).points
