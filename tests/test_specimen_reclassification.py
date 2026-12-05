@@ -3,9 +3,10 @@ import unittest
 from unittest.mock import patch
 
 from tools.specimen_reclassification import (
-    DIFFERENCE, OUTSIDE, UNKNOWN, frequency, inclusion, monthly, pair_signature,
+    DIFFERENCE, OUTSIDE, SIMULTANEOUS_REASON, SOURCE_CONFLICT, UNKNOWN, UNMODELED,
+    frequency, inclusion, monthly, pair_signature,
     review_d004_2_references, review_master_record, review_non_simultaneous,
-    reviewed_classification, simultaneous,
+    review_simultaneous, reviewed_classification, simultaneous, simultaneous_classification,
 )
 
 
@@ -61,6 +62,44 @@ class SpecimenReclassificationTests(unittest.TestCase):
         self.assertEqual(simultaneous(row, keys)["classification"], DIFFERENCE)
         self.assertIsNone(simultaneous(dict(row, special=True), keys))
         self.assertIsNone(simultaneous(dict(row, direction="1"), keys))
+
+    def test_simultaneous_review_selects_only_the_fixed_reason(self):
+        table = "exclusion_simultaneous"
+        version = dict(as_of="2001-01-01", master_source="合成", table_source="合成")
+        records = {code: SimpleNamespace(
+            division="D999", item=i, name=f"合成検査{i}", point_kind="3",
+            points_text="99", ref_division=None, ref_item=0,
+        ) for i, code in enumerate(("a", "b"), 1)}
+        fields = dict(codes=["a", "b"], unit=table, limit=None, special=False, direction="3")
+        row = dict(fields, classification=UNKNOWN, reason=SIMULTANEOUS_REASON, lines=[11, 12],
+                   candidate_clauses=["synthetic/item/1"], lean_candidates=[{"same": False}])
+        untouched = dict(row, lines=[21, 22], reason="別の理由")
+        previous = dict(version, rows={table: [row, untouched]}, after={table: {UNKNOWN: 2}})
+        finding = dict(fields, position=row["lines"], clauses=row["candidate_clauses"],
+                       lean_candidates=row["lean_candidates"],
+                       master=[review_master_record(r) for r in records.values()],
+                       pdf_pages={"synthetic": [1]}, reason="合成した射影差",
+                       endpoint_review="両端", clause_review="併施", table_review="同時",
+                       lean_review="確認済みの群", source_scope="該当", target_confirmed=True,
+                       unit_confirmed=True, direction_confirmed=True, projection=DIFFERENCE)
+        with patch("tools.specimen_reclassification.REVIEW_3A_5K", {table: 1}):
+            result = review_simultaneous(previous, version, records,
+                                         dict(version, findings={table: [finding]}))
+            with self.assertRaisesRegex(ValueError, "表の行"):
+                review_simultaneous(previous, version, records, dict(
+                    version, findings={table: [dict(finding, position=untouched["lines"])]}))
+        self.assertEqual(result["rows"][table][1], untouched)
+        self.assertEqual(result["delta"][table], {UNKNOWN: -1, DIFFERENCE: 1})
+        self.assertEqual(result["remaining"][table], {"別の理由": 1})
+        self.assertEqual(simultaneous_classification(
+            row, dict(finding, projection="未形式化", unit_confirmed=False)), UNMODELED)
+        self.assertEqual(simultaneous_classification(
+            row, dict(finding, projection=None, unit_confirmed=False)), UNKNOWN)
+        mismatch = dict(finding, projection=SOURCE_CONFLICT, direction_confirmed=False)
+        with self.assertRaisesRegex(ValueError, "不一致の具体的な根拠"):
+            simultaneous_classification(row, mismatch)
+        self.assertEqual(simultaneous_classification(
+            row, dict(mismatch, conflict="合成通知は片端だけを除外し、表は択一")), SOURCE_CONFLICT)
 
     def test_monthly_review_requires_reviewed_code_pair(self):
         keys = {("D004-2", "complex"), ("D006-27", "metEx14")}

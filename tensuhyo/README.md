@@ -273,3 +273,21 @@ git check-ignore tensuhyo/inventory/3a-5j-{source-inputs,reclassification}.json
 ```
 
 `inventory/3a-5j-reclassification.json` に固定分母の `before`、再判定後の `after`、増減の `delta`、残件理由の `remaining`、根拠付きの `rows` を保存します。同時背反の行は前工程の報告から引き継ぎます。
+
+### 工程3a-5kの同時背反の再判定
+
+3a-5jと同じ版を使用します。ローカルの `inventory/3a-5k-source-inputs.json` は同じ最上位キーを持ち、`findings.exclusion_simultaneous` に3a-5jの指定理由に該当する78組を記録します。3a-5jと同じ行位置・表属性・マスター・根拠の欄に加え、以下を保存します。[条項別レビュー](../docs/specimen-cross-division-inventory.md#工程3a-5kの同時背反78組の再判定)
+
+- `clauses`・`lean_candidates` は前工程の候補を写します。`endpoint_review` には端点順の項・検査種類とLean項目、`clause_review` には各条項の両端への該当、物理頁と頁内の抽出行、発動文言・効果・履歴単位を記録します。補足条項も `clause_review` に保存できます。
+- `table_review`・`lean_review` には表と通知・Leanの対応を記録します。`unit_confirmed` は比較に使う射影の単位差まで確認した場合に真とし、通知と表の時間幅の一致は要求しません。
+- `projection` は「表現の差」「未形式化」「Lean側の形式化の誤りの疑い」「資料間の不一致の疑い」、又は保留の `null` です。未形式化には両端の対象確認が必要です。不一致の疑いは `conflict` に具体的な方向や対象の差を記録します。
+
+```sh
+sha256sum tensuhyo/inventory/3a-5{h,i,j}-reclassification.json > /tmp/sanri-prior.sha256
+python3 -m tools.specimen_reclassification
+python3 -m tools.audit_specimen --lean-ledger specimen-lean-ledger.json --check-projection --review-3a-5h --review-3a-5j --review-3a-5k
+sha256sum -c /tmp/sanri-prior.sha256
+git check-ignore tensuhyo/inventory/3a-5k-{source-inputs,reclassification}.json
+```
+
+`inventory/3a-5k-reclassification.json` の `before` は3a-5jの集計、`delta` は今回の増減です。報告は確認範囲外の行を前工程から引き継ぎます。

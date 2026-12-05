@@ -1,4 +1,4 @@
-"""工程3a-5h〜3a-5j。登録版の監査結果に原本レビューを重ねる。"""
+"""工程3a-5h〜3a-5k。登録版の監査結果に原本レビューを重ねる。"""
 
 from collections import Counter
 
@@ -293,8 +293,12 @@ D004_2_BRANCHES = {
 
 
 REVIEW_3A_5J = {"inclusion": 50, "frequency": 15, "exclusion_month": 17}
+REVIEW_3A_5K = {"exclusion_simultaneous": 78}
+SIMULTANEOUS_REASON = "通知の発動範囲又は履歴単位と表の同時の対応未確定"
 MATCH = "一致"
 UNMODELED = "Lean側の未形式化"
+MODEL_ERROR = "Lean側の形式化の誤りの疑い"
+SOURCE_CONFLICT = "資料間の不一致の疑い"
 
 
 def review_position(row):
@@ -322,30 +326,64 @@ def reviewed_classification(row, finding):
 
 
 def review_non_simultaneous(previous, audit, records, reviewed):
-    """3a-5iの未判定行に位置・端点・表属性を固定した手作業レビューを重ねる。"""
+    """3a-5jの手作業レビューを重ねる。"""
+    return review_source_findings(previous, audit, records, reviewed, REVIEW_3A_5J)
+
+
+def review_simultaneous(previous, audit, records, reviewed):
+    """3a-5jの同時背反のうち指定した理由の行だけを再判定する。"""
+    return review_source_findings(
+        previous, audit, records, reviewed, REVIEW_3A_5K, reason=SIMULTANEOUS_REASON)
+
+
+def simultaneous_classification(row, finding):
+    if (row["unit"], row["direction"], row["special"]) != ("exclusion_simultaneous", "3", False):
+        raise ValueError("同時背反レビューの表属性が異なります")
+    if (finding["clauses"] != row["candidate_clauses"]
+            or finding["lean_candidates"] != row["lean_candidates"]):
+        raise ValueError("同時背反レビューの候補条項又はLean定義が異なります")
+    if not all(finding.get(key) for key in
+               ("endpoint_review", "clause_review", "table_review", "lean_review")):
+        raise ValueError("同時背反レビューの確認記録がありません")
+    projection = finding["projection"]
+    if projection in {MODEL_ERROR, SOURCE_CONFLICT}:
+        if not finding.get("conflict"):
+            raise ValueError("不一致の具体的な根拠がありません")
+        return projection
+    if projection not in {None, DIFFERENCE, "未形式化"}:
+        raise ValueError("同時背反レビューの判定が異なります")
+    if (projection == "未形式化" and finding.get("source_scope") == "該当"
+            and finding.get("target_confirmed") is True):
+        return UNMODELED
+    return reviewed_classification(row, finding)
+
+
+def review_source_findings(previous, audit, records, reviewed, expected, *, reason=None):
+    """固定した未判定行に原本位置・端点・表属性でレビューを結合する。"""
     version_keys = ("as_of", "master_source", "table_source")
     version = {key: previous[key] for key in version_keys}
     if any(version != {key: source[key] for key in version_keys} for source in (audit, reviewed)):
-        raise ValueError("3a-5iと3a-5jの基準日・資料版が異なります")
-    if set(reviewed["findings"]) != set(REVIEW_3A_5J):
-        raise ValueError("3a-5jのレビュー対象表が異なります")
+        raise ValueError("前工程とレビューの基準日・資料版が異なります")
+    if set(reviewed["findings"]) != set(expected):
+        raise ValueError("レビュー対象表が異なります")
 
     rows = {table: list(items) for table, items in previous["rows"].items()}
     before = previous["after"]
     after = {table: Counter(counts) for table, counts in before.items()}
-    for table, count in REVIEW_3A_5J.items():
-        candidates = [row for row in rows[table] if row["classification"] == UNKNOWN]
+    classify = reviewed_classification if reason is None else simultaneous_classification
+    for table, count in expected.items():
+        candidates = [(index, row) for index, row in enumerate(rows[table])
+                      if row["classification"] == UNKNOWN and (reason is None or row["reason"] == reason)]
         findings = {}
         for finding in reviewed["findings"][table]:
             position = tuple(finding["position"])
             if position in findings:
                 raise ValueError(f"レビューの原本位置が重複しています: {table}")
             findings[position] = finding
-        if len(candidates) != count or len(findings) != count or after[table][UNKNOWN] != count:
-            raise ValueError(f"3a-5jの固定分母が異なります: {table}")
-        for index, row in enumerate(rows[table]):
-            if row["classification"] != UNKNOWN:
-                continue
+        unknown = sum(row["classification"] == UNKNOWN for row in rows[table])
+        if len(candidates) != count or len(findings) != count or after[table][UNKNOWN] != unknown:
+            raise ValueError(f"レビューの固定分母が異なります: {table}")
+        for index, row in candidates:
             finding = findings.pop(tuple(review_position(row)), None)
             fields = ("codes", "unit", "limit", "direction", "special")
             if finding is None or any(finding[field] != row[field] for field in fields):
@@ -354,7 +392,7 @@ def review_non_simultaneous(previous, audit, records, reviewed):
                 raise ValueError(f"レビューと基準日マスターが対応しません: {table}")
             if not all(finding.get(key) for key in ("clauses", "pdf_pages", "reason")):
                 raise ValueError(f"レビューの根拠がありません: {table}")
-            classification = reviewed_classification(row, finding)
+            classification = classify(row, finding)
             after[table][UNKNOWN] -= 1
             after[table][classification] += 1
             rows[table][index] = {**row, "previous_classification": UNKNOWN,
