@@ -1679,6 +1679,8 @@ def main():
                         help="3a-5iの固定分母に同時背反以外の原本レビューを重ねる")
     parser.add_argument("--review-3a-5k", action="store_true",
                         help="3a-5jの同時背反78組に原本レビューを重ねる")
+    parser.add_argument("--review-3a-5l", action="store_true",
+                        help="3a-5kの準用・項目未確定の同時背反33組に原本レビューを重ねる")
     parser.add_argument("--review-3a-5h", action="store_true",
                         help="3a-5gの固定分母を再分類し、別のローカル報告を出す")
     options = parser.parse_args()
@@ -1973,6 +1975,16 @@ def main():
             read_index("3a-5j-reclassification.json"), report, records_by_code,
             read_index("3a-5k-source-inputs.json"))
         _write(INVENTORY / "3a-5k-reclassification.json",
+               json.dumps(result, ensure_ascii=False, indent=2) + "\n")
+    if options.review_3a_5l:
+        from .pdf_sources import PRIMARY_SOURCE
+        from .specimen_reclassification import review_simultaneous_references
+
+        verified_pdf_pages(NOTICE_PDF.with_name("ika-primary.pdf"), PRIMARY_SOURCE["sha256"])
+        result = review_simultaneous_references(
+            read_index("3a-5k-reclassification.json"), report, records_by_code,
+            read_index("3a-5l-source-inputs.json"), read_index("3a-5i-reclassification.json"))
+        _write(INVENTORY / "3a-5l-reclassification.json",
                json.dumps(result, ensure_ascii=False, indent=2) + "\n")
     report["electronic_to_lean"]["inclusion"] = pack_inclusion(tables["inclusion"])
     path = INVENTORY / "specimen-external-audit.json"

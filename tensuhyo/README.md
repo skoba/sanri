@@ -291,3 +291,17 @@ git check-ignore tensuhyo/inventory/3a-5k-{source-inputs,reclassification}.json
 ```
 
 `inventory/3a-5k-reclassification.json` の `before` は3a-5jの集計、`delta` は今回の増減です。報告は確認範囲外の行を前工程から引き継ぎます。
+
+### 工程3a-5lの準用関連の同時背反の再判定
+
+3a-5kと同じ版を使用します。 `inventory/3a-5l-source-inputs.json` は3a-5kと同じ行形式で、同時背反の「準用の由来・項目未確定」に該当する33組を記録します。 `clauses` は前工程の候補配列を写します。候補が空でも、実際に確認した条項・頁・発動文言・方向と対象への該当は `clause_review` に記録します。 `endpoint_review` には検体、告示の項内の検査種類、由来条項と準用先、既存Lean項目と未確定事項を記録します。[群別判定](../docs/specimen-cross-division-inventory.md#工程3a-5lの準用関連の同時背反33組の再判定)
+
+入力の `references` には新たに確認したコード別の原本の条項・文書・頁、Lean項目、適用条件と基準日マスターを記録します。 `source_search` には探索した原本の範囲と残件を記録します。出力の `code_correspondence` は3a-5iで確認した対応を含む前後の集計です。 `before` は3a-5kの集計です。全表の行を引き継ぎ、 `source_review` は対象の33組に追加します。
+
+```sh
+sha256sum tensuhyo/inventory/3a-5{h,i,j,k}-reclassification.json > /tmp/sanri-3a-5l-prior.sha256
+python3 -m tools.specimen_reclassification
+python3 -m tools.audit_specimen --lean-ledger specimen-lean-ledger.json --check-projection --review-3a-5h --review-3a-5j --review-3a-5k --review-3a-5l
+sha256sum -c /tmp/sanri-3a-5l-prior.sha256
+git check-ignore tensuhyo/inventory/3a-5l-{source-inputs,reclassification}.json
+```

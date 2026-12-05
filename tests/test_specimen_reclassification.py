@@ -3,10 +3,11 @@ import unittest
 from unittest.mock import patch
 
 from tools.specimen_reclassification import (
-    DIFFERENCE, OUTSIDE, SIMULTANEOUS_REASON, SOURCE_CONFLICT, UNKNOWN, UNMODELED,
+    DIFFERENCE, OUTSIDE, REFERENCE_REASON, SIMULTANEOUS_REASON, SOURCE_CONFLICT, UNKNOWN, UNMODELED,
     frequency, inclusion, monthly, pair_signature,
     review_d004_2_references, review_master_record, review_non_simultaneous,
-    review_simultaneous, reviewed_classification, simultaneous, simultaneous_classification,
+    review_simultaneous, review_simultaneous_references, reviewed_classification,
+    simultaneous, simultaneous_classification,
 )
 
 
@@ -107,6 +108,47 @@ class SpecimenReclassificationTests(unittest.TestCase):
         self.assertIsNone(monthly(row, keys, {frozenset(("a", "c"))}))
         detail = monthly(row, keys, {frozenset(("b", "a"))})
         self.assertEqual(detail["clauses"], ["notice/D006-27/paragraph/4/i"])
+
+    def test_reference_review_connects_only_the_fixed_subset_to_prior_counts(self):
+        table = "exclusion_simultaneous"
+        version = dict(as_of="2001-01-01", master_source="合成", table_source="合成")
+        record = SimpleNamespace(division="D999", item=1, name="合成検査", point_kind="3",
+                                 points_text="99", ref_division="D999", ref_item=1)
+        fields = dict(codes=["a", "b"], unit=table, limit=None, special=False, direction="1")
+        row = dict(fields, classification=UNKNOWN, reason=REFERENCE_REASON, lines=[11, 12],
+                   candidate_clauses=[], lean_candidates=[])
+        untouched = dict(row, reason="別の理由", lines=[21, 22])
+        previous = dict(version, rows={table: [row, untouched]}, after={table: {UNKNOWN: 2}})
+        master = review_master_record(record)
+        finding = dict(fields, position=row["lines"], clauses=[], lean_candidates=[],
+                       master=[master, master], pdf_pages={"notice": [2]}, reason="合成根拠",
+                       endpoint_review=["両端"], clause_review=["併施"], table_review="同時",
+                       lean_review="確認済みの群", source_scope="該当", target_confirmed=True,
+                       unit_confirmed=True, direction_confirmed=True, projection=DIFFERENCE)
+        reference = dict(master=master, clause="合成条項", document="合成PDF",
+                         pdf_page=2, lean_item="synthetic", scope="合成条件")
+        reviewed = dict(version, findings={table: [finding]}, references={"a": reference},
+                        source_search={"notice": "探索範囲"})
+        audit = dict(version, mapping_by_code={"a": {"reason_type": REFERENCE_REASON}})
+        baseline = dict(version, references={}, code_correspondence=dict(
+            total=4, mapped_after=2, unresolved_references_after=2))
+        records = {"a": record, "b": record}
+        with patch("tools.specimen_reclassification.REVIEW_3A_5L", {table: 1}):
+            result = review_simultaneous_references(previous, audit, records, reviewed, baseline)
+            with self.assertRaisesRegex(ValueError, "固定分母"):
+                review_simultaneous_references(dict(previous, rows={table: [untouched]}),
+                                               audit, records, reviewed, baseline)
+            with self.assertRaisesRegex(ValueError, "準用コード対応"):
+                review_simultaneous_references(previous, audit, records, reviewed,
+                                               dict(baseline, references={"a": reference}))
+        self.assertEqual(result["rows"][table][1], untouched)
+        self.assertEqual(result["delta"][table], {UNKNOWN: -1, DIFFERENCE: 1})
+        self.assertEqual(result["code_correspondence"], dict(
+            total=4, mapped_before=2, mapped_after=3,
+            unresolved_references_before=2, unresolved_references_after=1))
+        special = dict(row, direction="3", special=True)
+        self.assertEqual(simultaneous_classification(
+            special, dict(finding, direction="3", special=True), reference_review=True), UNKNOWN)
 
     def test_frequency_keeps_unit_and_variant(self):
         row = {"codes": ["a"], "unit": "141", "limit": 1, "special": False}

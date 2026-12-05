@@ -1,6 +1,7 @@
-"""工程3a-5h〜3a-5k。登録版の監査結果に原本レビューを重ねる。"""
+"""工程3a-5h〜3a-5l。登録版の監査結果に原本レビューを重ねる。"""
 
 from collections import Counter
+from functools import partial
 
 UNKNOWN = "情報不足で判定できない"
 DIFFERENCE = "表現の差"
@@ -294,7 +295,9 @@ D004_2_BRANCHES = {
 
 REVIEW_3A_5J = {"inclusion": 50, "frequency": 15, "exclusion_month": 17}
 REVIEW_3A_5K = {"exclusion_simultaneous": 78}
+REVIEW_3A_5L = {"exclusion_simultaneous": 33}
 SIMULTANEOUS_REASON = "通知の発動範囲又は履歴単位と表の同時の対応未確定"
+REFERENCE_REASON = "準用の由来・項目未確定"
 MATCH = "一致"
 UNMODELED = "Lean側の未形式化"
 MODEL_ERROR = "Lean側の形式化の誤りの疑い"
@@ -336,8 +339,43 @@ def review_simultaneous(previous, audit, records, reviewed):
         previous, audit, records, reviewed, REVIEW_3A_5K, reason=SIMULTANEOUS_REASON)
 
 
-def simultaneous_classification(row, finding):
-    if (row["unit"], row["direction"], row["special"]) != ("exclusion_simultaneous", "3", False):
+def review_simultaneous_references(previous, audit, records, reviewed, reference_baseline):
+    """3a-5kの準用関連行と、原本で確認したコード対応を記録する。"""
+    result = review_source_findings(
+        previous, audit, records, reviewed, REVIEW_3A_5L, reason=REFERENCE_REASON)
+    endpoints = {
+        code for table in REVIEW_3A_5L for row in result["rows"][table]
+        if row.get("previous_reason") == REFERENCE_REASON for code in row["codes"]
+    }
+    references = reviewed["references"]
+    if any(previous[key] != reference_baseline[key]
+           for key in ("as_of", "master_source", "table_source")):
+        raise ValueError("コード対応の基準日・資料版が異なります")
+    for code, reference in references.items():
+        if (code not in endpoints or code in reference_baseline["references"]
+                or audit["mapping_by_code"][code]["reason_type"] != REFERENCE_REASON
+                or reference["master"] != review_master_record(records[code])
+                or not all(reference.get(key) for key in (
+                    "clause", "document", "pdf_page", "lean_item", "scope"))):
+            raise ValueError("準用コード対応の根拠又は端点が異なります")
+    prior = reference_baseline["code_correspondence"]
+    result.update(
+        code_correspondence={
+            "total": prior["total"],
+            "mapped_before": prior["mapped_after"],
+            "mapped_after": prior["mapped_after"] + len(references),
+            "unresolved_references_before": prior["unresolved_references_after"],
+            "unresolved_references_after": prior["unresolved_references_after"] - len(references),
+        },
+        references=references,
+        source_search=reviewed["source_search"],
+    )
+    return result
+
+
+def simultaneous_classification(row, finding, *, reference_review=False):
+    if (row["unit"] != "exclusion_simultaneous" or row["direction"] not in {"1", "2", "3"}
+            or (not reference_review and (row["direction"] != "3" or row["special"]))):
         raise ValueError("同時背反レビューの表属性が異なります")
     if (finding["clauses"] != row["candidate_clauses"]
             or finding["lean_candidates"] != row["lean_candidates"]):
@@ -346,6 +384,8 @@ def simultaneous_classification(row, finding):
                ("endpoint_review", "clause_review", "table_review", "lean_review")):
         raise ValueError("同時背反レビューの確認記録がありません")
     projection = finding["projection"]
+    if reference_review and row["special"]:
+        return UNKNOWN
     if projection in {MODEL_ERROR, SOURCE_CONFLICT}:
         if not finding.get("conflict"):
             raise ValueError("不一致の具体的な根拠がありません")
@@ -370,7 +410,8 @@ def review_source_findings(previous, audit, records, reviewed, expected, *, reas
     rows = {table: list(items) for table, items in previous["rows"].items()}
     before = previous["after"]
     after = {table: Counter(counts) for table, counts in before.items()}
-    classify = reviewed_classification if reason is None else simultaneous_classification
+    classify = reviewed_classification if reason is None else partial(
+        simultaneous_classification, reference_review=reason == REFERENCE_REASON)
     for table, count in expected.items():
         candidates = [(index, row) for index, row in enumerate(rows[table])
                       if row["classification"] == UNKNOWN and (reason is None or row["reason"] == reason)]
@@ -390,7 +431,9 @@ def review_source_findings(previous, audit, records, reviewed, expected, *, reas
                 raise ValueError(f"レビューと表の行が対応しません: {table}")
             if finding["master"] != [review_master_record(records[code]) for code in row["codes"]]:
                 raise ValueError(f"レビューと基準日マスターが対応しません: {table}")
-            if not all(finding.get(key) for key in ("clauses", "pdf_pages", "reason")):
+            if (not all(finding.get(key) for key in ("pdf_pages", "reason"))
+                    or not (finding.get("clauses")
+                            or (reason == REFERENCE_REASON and finding.get("clause_review")))):
                 raise ValueError(f"レビューの根拠がありません: {table}")
             classification = classify(row, finding)
             after[table][UNKNOWN] -= 1
