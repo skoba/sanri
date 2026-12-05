@@ -1,13 +1,60 @@
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from tools.specimen_reclassification import (
     DIFFERENCE, OUTSIDE, UNKNOWN, frequency, inclusion, monthly, pair_signature,
-    review_d004_2_references, simultaneous,
+    review_d004_2_references, review_master_record, review_non_simultaneous,
+    reviewed_classification, simultaneous,
 )
 
 
 class SpecimenReclassificationTests(unittest.TestCase):
+    def test_source_review_moves_only_a_confirmed_projection(self):
+        row = {"special": False}
+        finding = {"source_scope": "該当", "target_confirmed": True,
+                   "unit_confirmed": True, "direction_confirmed": True, "projection": DIFFERENCE}
+        self.assertEqual(reviewed_classification(row, finding), DIFFERENCE)
+        for condition in ("target_confirmed", "unit_confirmed", "direction_confirmed"):
+            with self.subTest(condition=condition):
+                self.assertEqual(reviewed_classification(
+                    row, {key: value for key, value in finding.items() if key != condition}
+                ), UNKNOWN)
+        self.assertEqual(reviewed_classification(row, dict(finding, source_scope="明記範囲外")),
+                         UNKNOWN)
+        self.assertEqual(reviewed_classification({"special": True}, finding), UNKNOWN)
+
+    def test_review_updates_counts_and_preserves_unreviewed_rows(self):
+        version = dict(as_of="2001-01-01", master_source="synthetic-master",
+                       table_source="synthetic-table")
+        record = SimpleNamespace(division="D999", item=1, name="合成検査", point_kind="3",
+                                 points_text="99", ref_division=None, ref_item=0)
+        fields = dict(codes=["synthetic"], unit="999", limit=1, special=False, direction=None)
+        first = dict(fields, classification=UNKNOWN, reason="旧判定", lines=[101])
+        second = dict(first, lines=[102])
+        untouched = dict(first, lines=[103])
+        previous = dict(version, after={"frequency": {UNKNOWN: 2},
+                                        "exclusion_simultaneous": {UNKNOWN: 1}},
+                        rows={"frequency": [first, second], "exclusion_simultaneous": [untouched]})
+        evidence = dict(fields, position=[101], master=[review_master_record(record)],
+                        clauses=["synthetic/item/1"], pdf_pages={"synthetic": [1]}, reason="原本確認",
+                        source_scope="該当", target_confirmed=True, unit_confirmed=True,
+                        direction_confirmed=True, projection=DIFFERENCE)
+        unresolved = dict(evidence, position=[102], unit_confirmed=False, reason="単位不明")
+        reviewed = dict(version, findings={"frequency": [evidence, unresolved]})
+
+        with patch("tools.specimen_reclassification.REVIEW_3A_5J", {"frequency": 2}):
+            result = review_non_simultaneous(previous, version, {"synthetic": record}, reviewed)
+            with self.assertRaisesRegex(ValueError, "表の行"):
+                changed = dict(reviewed, findings={"frequency": [dict(evidence, limit=2), unresolved]})
+                review_non_simultaneous(previous, version, {"synthetic": record}, changed)
+
+        self.assertEqual(result["rows"]["exclusion_simultaneous"], [untouched])
+        self.assertEqual(result["after"]["frequency"], {UNKNOWN: 1, DIFFERENCE: 1})
+        self.assertEqual(result["delta"]["frequency"], {UNKNOWN: -1, DIFFERENCE: 1})
+        self.assertEqual(result["remaining"]["frequency"], {"単位不明": 1})
+        self.assertEqual(previous["rows"]["frequency"], [first, second])
+
     def test_three_method_rule_is_a_projection_difference(self):
         keys = {("D011", "pf4IgG"), ("D011", "pf4IgGmA")}
         row = {"direction": "3", "special": False}

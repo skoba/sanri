@@ -1675,6 +1675,8 @@ def main():
                         help="inventory 内に保存した FeeLedger.lean の出力ファイル名")
     parser.add_argument("--check-projection", action="store_true",
                         help="登録版からの射影と Lean の事例定数を照合する")
+    parser.add_argument("--review-3a-5j", action="store_true",
+                        help="3a-5iの固定分母に同時背反以外の原本レビューを重ねる")
     parser.add_argument("--review-3a-5h", action="store_true",
                         help="3a-5gの固定分母を再分類し、別のローカル報告を出す")
     options = parser.parse_args()
@@ -1951,6 +1953,16 @@ def main():
         result.update(as_of=DAY.isoformat(), master_source=report["master_source"],
                       table_source=report["table_source"])
         _write(INVENTORY / "3a-5h-reclassification.json",
+               json.dumps(result, ensure_ascii=False, indent=2) + "\n")
+    if options.review_3a_5j:
+        from .pdf_sources import PRIMARY_SOURCE
+        from .specimen_reclassification import review_non_simultaneous
+
+        verified_pdf_pages(NOTICE_PDF.with_name("ika-primary.pdf"), PRIMARY_SOURCE["sha256"])
+        result = review_non_simultaneous(
+            read_index("3a-5i-reclassification.json"), report, records_by_code,
+            read_index("3a-5j-source-inputs.json"))
+        _write(INVENTORY / "3a-5j-reclassification.json",
                json.dumps(result, ensure_ascii=False, indent=2) + "\n")
     report["electronic_to_lean"]["inclusion"] = pack_inclusion(tables["inclusion"])
     path = INVENTORY / "specimen-external-audit.json"

@@ -256,3 +256,20 @@ git check-ignore tensuhyo/inventory/{notice-revisions,notice-impact,clarificatio
 改正・訂正索引があれば、`draft_fee` の `review.json` に `notice_revisions` を、同じフォルダに `revisions.txt` を出力します。登録版の抜き出しと併せて、適用済み指示、基準日後に適用される指示、訂正PDFの該当位置を確認できます。索引未生成時は索引なしと表示します。「取得済み資料の範囲では該当なし」は索引での確認結果です。
 
 `specimen-backlog.json` の `notice_paragraph_records` は基準日の段落を `baseline`（登録版のまま）、`amended`（変更）、`added`（新設）、`deleted`（削除）で記録します。変更・新設の抽出行は `effective_records` で出典を追えます。差分の位置が曖昧な場合は要確認になります。11月適用分は `future_notice_amendments`、訂正箇所の画像確認結果は `specimen_corrections` にあります。通知参照IDの照合報告では、登録版に加えて、用いた改正文書・適用日と照合できた新設・差替え段落および枝を `matched_from_amendments` に示します。物理頁・抽出行は `effective_records` から確認できます。改正を含む段落の枝の分母は確認待ちです。
+
+### 工程3a-5jの包括・算定回数・同月背反の再判定
+
+3a-5iと同じ版のローカル資料を配置し、`inventory/3a-5i-reclassification.json` を再生成します。登録PDFと基準日マスターを行別に確認した結果を `inventory/3a-5j-source-inputs.json` に保存します。[確認した条項と判定](../docs/specimen-cross-division-inventory.md#工程3a-5jの包括算定回数同月背反の再判定)
+
+入力の最上位には前工程と同じ `as_of`、`master_source`、`table_source` と、表別の配列を持つ `findings` を置きます。配列のキーは `inclusion`（50行）、`frequency`（15行）、`exclusion_month`（17組）です。
+
+- 各行に `codes`、`unit`、`limit`、`direction`、`special` を前工程から引き継ぎます。`position` は包括では補助表行・列・包括表行の順の配列、回数と背反では前工程の `lines` です。
+- `master` は端点順の配列です。各端点に `division`、`item`、`name`、`point_kind`、`points`、`reference_division`、`reference_item` を基準日マスターから記録します。
+- `clauses` に確認条項、`pdf_pages` に資料別の物理頁、`reason` に判断理由を記録します。`source_scope` は「該当」「明記範囲外」「不明」です。`target_confirmed`、`unit_confirmed`、`direction_confirmed` はその行の射影で確認した範囲を真偽値で記録します。三つとも真で原本の対象に該当し、特例のない行で、`projection` の「一致」「表現の差」「未形式化」を採用します。保留は `projection` を `null` とし、不足した条件を理由に記録します。
+
+```sh
+python3 -m tools.audit_specimen --lean-ledger specimen-lean-ledger.json --check-projection --review-3a-5j
+git check-ignore tensuhyo/inventory/3a-5j-{source-inputs,reclassification}.json
+```
+
+`inventory/3a-5j-reclassification.json` に固定分母の `before`、再判定後の `after`、増減の `delta`、残件理由の `remaining`、根拠付きの `rows` を保存します。同時背反の行は前工程の報告から引き継ぎます。

@@ -1,4 +1,4 @@
-"""工程3a-5h。登録版の監査結果に原本レビューを重ねる。"""
+"""工程3a-5h〜3a-5j。登録版の監査結果に原本レビューを重ねる。"""
 
 from collections import Counter
 
@@ -290,6 +290,84 @@ D004_2_BRANCHES = {
     "4/ke": ("complex", "5000.00", "ika-notification-20261007.pdf", 336),
     "4/ko": ("complex", "5000.00", "amendment-20260430-replacement-20260518.pdf", 10),
 }
+
+
+REVIEW_3A_5J = {"inclusion": 50, "frequency": 15, "exclusion_month": 17}
+MATCH = "一致"
+UNMODELED = "Lean側の未形式化"
+
+
+def review_position(row):
+    """展開された包括の位置、または回数・背反の原本行を返す。"""
+    if "auxiliary_line" in row:
+        return [row[key] for key in ("auxiliary_line", "auxiliary_column", "line")]
+    return row["lines"]
+
+
+def review_master_record(record):
+    return dict(division=record.division, item=record.item, name=record.name,
+                point_kind=record.point_kind, points=record.points_text,
+                reference_division=record.ref_division, reference_item=record.ref_item)
+
+
+def reviewed_classification(row, finding):
+    """原本レビューで確定した射影のみを採用する。"""
+    if (row["special"] or finding.get("source_scope") != "該当"
+            or any(finding.get(field) is not True for field in
+                   ("target_confirmed", "unit_confirmed", "direction_confirmed"))):
+        return UNKNOWN
+    return {
+        "一致": MATCH, "表現の差": DIFFERENCE, "未形式化": UNMODELED,
+    }.get(finding.get("projection"), UNKNOWN)
+
+
+def review_non_simultaneous(previous, audit, records, reviewed):
+    """3a-5iの未判定行に位置・端点・表属性を固定した手作業レビューを重ねる。"""
+    version_keys = ("as_of", "master_source", "table_source")
+    version = {key: previous[key] for key in version_keys}
+    if any(version != {key: source[key] for key in version_keys} for source in (audit, reviewed)):
+        raise ValueError("3a-5iと3a-5jの基準日・資料版が異なります")
+    if set(reviewed["findings"]) != set(REVIEW_3A_5J):
+        raise ValueError("3a-5jのレビュー対象表が異なります")
+
+    rows = {table: list(items) for table, items in previous["rows"].items()}
+    before = previous["after"]
+    after = {table: Counter(counts) for table, counts in before.items()}
+    for table, count in REVIEW_3A_5J.items():
+        candidates = [row for row in rows[table] if row["classification"] == UNKNOWN]
+        findings = {}
+        for finding in reviewed["findings"][table]:
+            position = tuple(finding["position"])
+            if position in findings:
+                raise ValueError(f"レビューの原本位置が重複しています: {table}")
+            findings[position] = finding
+        if len(candidates) != count or len(findings) != count or after[table][UNKNOWN] != count:
+            raise ValueError(f"3a-5jの固定分母が異なります: {table}")
+        for index, row in enumerate(rows[table]):
+            if row["classification"] != UNKNOWN:
+                continue
+            finding = findings.pop(tuple(review_position(row)), None)
+            fields = ("codes", "unit", "limit", "direction", "special")
+            if finding is None or any(finding[field] != row[field] for field in fields):
+                raise ValueError(f"レビューと表の行が対応しません: {table}")
+            if finding["master"] != [review_master_record(records[code]) for code in row["codes"]]:
+                raise ValueError(f"レビューと基準日マスターが対応しません: {table}")
+            if not all(finding.get(key) for key in ("clauses", "pdf_pages", "reason")):
+                raise ValueError(f"レビューの根拠がありません: {table}")
+            classification = reviewed_classification(row, finding)
+            after[table][UNKNOWN] -= 1
+            after[table][classification] += 1
+            rows[table][index] = {**row, "previous_classification": UNKNOWN,
+                                  "previous_reason": row["reason"], "classification": classification,
+                                  "reason": finding["reason"], "source_review": finding}
+    remaining = {
+        table: Counter(row["reason"] for row in items if row["classification"] == UNKNOWN)
+        for table, items in rows.items()
+    }
+    return {**version, "before": before, "after": after, "rows": rows, "remaining": remaining,
+            "delta": {table: {key: value - before[table].get(key, 0) for key, value in counts.items()
+                              if value != before[table].get(key, 0)}
+                      for table, counts in after.items()}}
 
 
 def main():
