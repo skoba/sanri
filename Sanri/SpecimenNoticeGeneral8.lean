@@ -7,7 +7,7 @@ import Sanri.Logic
 検査に限る。検体と告示区分は確認済み入力とし、結果は所定点数の
 採否だけを表す。原文は対象物質の同一性を明記しない。同じ検査の方式違いに
 当たるかの判断は入力の確認に委ね、この定義では検査しない。スクリーニング検査とその他の検査の一連は未形式化。
-区分別規則や日次評価への接続は行っていない。
+区分別規則への射影は SpecimenGeneral8Connections に置く。
 -/
 
 namespace Sanri.SpecimenNoticeGeneral8

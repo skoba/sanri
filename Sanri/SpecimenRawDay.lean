@@ -258,6 +258,8 @@ structure Input where
   selectionCondition : String → List Nat → Option Bool := fun _ _ => none
   /-- 追加登録した群の共通採否。適用群の実施では未確認を許さない。 -/
   selectionKeep : Nat → Option Bool := fun _ => none
+  /-- 通則8の併施単位。some none は同一検体の方式違いと併施していないことの確認。 -/
+  general8Cotest : Nat → Option (Option Nat) := fun _ => none
   /-- 一連の院内履歴を確認し、原実施群から今回算定候補を選べることを確認する。 -/
   seriesConfirmed : BundleKey → Bool := fun _ => false
   /-- D019項1〜3の一検査で感受性を調べた菌種の確認済み識別子。 -/
@@ -871,6 +873,7 @@ private def Item.outsideKey : Item → Option String
   | .specialUrine .trypsinogen2 => some "trypsinogen2"
   | .specialUrine .prostaglandinEMajorMetabolite => some "prostaglandinEMajorMetabolite"
   | .fecal .calprotectin => some "calprotectin"
+  | .fecal .hemoglobinQualitative => some "hemoglobinQualitative"
   | .fecal .hemoglobin => some "hemoglobin"
   | .fecal .lipids => some "lipids"
   | .morphology c => match c.item with
@@ -1158,7 +1161,7 @@ def Input.generateRegistered (c : Input) (entry : SpecimenSelectionInventory.Ent
 /-- 構成を照合した群を日次に渡す。適用条件と採否は未確認なら保留する。 -/
 private def genericRegistrations :=
   SpecimenSelectionInventory.inventory.filter (fun g =>
-    g.dayRegistration.isSome && g.dayRegistration != some .viralAntibody)
+    g.dayRegistration == some .identified || g.dayRegistration == some .conditional)
 
 def Input.registeredChoices (c : Input) : Option (List GroupChoice) := do
   if (c.registrationRows.map Performance.item).eraseDups.length < 2 then return []
@@ -1366,9 +1369,55 @@ private def Input.viralChoices (c : Input) : Option (List GroupChoice) := do
   let classes ← c.viralIgChoices rows cross
   return cross ++ classes
 
+open SpecimenGeneral8Connections in
+/-- D003の二方式を、検体と確認済み併施IDの積で分ける。 -/
+def Input.fecalGeneral8Groups (c : Input) : Option (List (ConfirmedGroup .fecalHemoglobin)) := do
+  let rows := c.fecal.filterMap fun p =>
+    match p.item with
+    | .hemoglobinQualitative => some (p, FecalMethod.qualitative)
+    | .hemoglobin => some (p, FecalMethod.quantitative)
+    | _ => none
+  if (rows.map Prod.snd).eraseDups.length < 2 then return []
+  -- 異方式の候補があるときだけ検体を確定し、同一検体の候補に併施確認を求める。
+  let keyed ← rows.mapM fun (p, method) => do
+    let specimen ← p.specimen
+    return (specimen, p.id, method)
+  let candidates := keyed.filter fun (specimen, _, method) =>
+    keyed.any fun (other, _, otherMethod) => specimen == other && method != otherMethod
+  let confirmed ← candidates.mapM fun (specimen, id, method) => do
+    let cotest ← c.general8Cotest id
+    return cotest.map fun key => ((specimen, key), (id, method))
+  let confirmed := confirmed.filterMap id
+  let keys := (confirmed.map Prod.fst).eraseDups
+  let groups := keys.map fun key =>
+    (⟨key.1, (confirmed.filter (fun row => row.1 == key)).map Prod.snd⟩ :
+      ConfirmedGroup .fecalHemoglobin)
+  let active := groups.filter fun group => (group.examinations.map (fun e => (e.2 : FecalMethod))).eraseDups.length ≥ 2
+  for group in active do
+    for (id, method) in group.examinations do
+      let (performance, _) ← rows.find? (fun (p, _) => p.id == id)
+      let facts ← c.fecalFacts performance
+      if facts.val.hemoglobinMethod != some method.documentedMethod then none else pure ()
+  return active
+
+open SpecimenGeneral8Connections in
+private def checkedGeneral8Choice (c : Input) (group : ConfirmedGroup .fecalHemoglobin) :
+    Option GroupChoice := do
+  let ids := group.examinations.map Prod.fst
+  let source := (SpecimenSelectionInventory.general8Entry .fecalHemoglobin).source
+  if !ids.all (fun id => (c.selectionKeep id).isSome) then none else
+    let kept := ids.filter fun id => c.selectionKeep id == some true
+    return ⟨⟨source, ids, 1⟩, kept⟩
+
+open SpecimenGeneral8Connections in
+def Input.general8Choices (c : Input) : Option (List GroupChoice) := do
+  let groups ← c.fecalGeneral8Groups
+  groups.mapM (checkedGeneral8Choice c)
+
 /-- 登録群・抗体価の確認済み採否と、D007(9)が指定する採否を日次の選択に合流させる。 -/
 def Input.directedChoices (c : Input) : Option (List GroupChoice) := do
   let registered ← c.registeredChoices
+  let general8 ← c.general8Choices
   let ketones ← c.ketoneChoices
   let titers ← c.viralChoices
   let glycemic ← c.confirmGlycemic
@@ -1376,7 +1425,7 @@ def Input.directedChoices (c : Input) : Option (List GroupChoice) := do
     let members := glycemic.map Prod.fst
     let kept := (glycemic.filter fun (_, (_, selected)) => selected).map Prod.fst
     [⟨⟨GlycemicTests.additionalRule.source, members, kept.length⟩, kept⟩]
-  return registered ++ ketones ++ titers ++ monthly
+  return registered ++ general8 ++ ketones ++ titers ++ monthly
 
 theorem ketone_priority_iff (choice : BloodChemistryFurther.Choice) :
     BloodChemistryFurther.Pair.ketones.rule.holds true choice ↔ choice = .second := by
@@ -3083,6 +3132,41 @@ theorem retained_of_unrelated (choices : List GroupChoice) (id : Nat)
     Bool.eq_false_iff, List.contains_iff_mem]
   exact fun g hg => Or.inl (fun present => unrelated g hg (List.contains_iff_mem.mp present))
 
+open SpecimenGeneral8Connections in
+theorem scope_general8 (c : Input) (selected : Option (List Nat)) (scope : c.Scope selected)
+    {groups : List (ConfirmedGroup .fecalHemoglobin)}
+    (generated : c.fecalGeneral8Groups = some groups)
+    {group : ConfirmedGroup .fecalHemoglobin} (member : group ∈ groups) :
+    ∃ choices, c.resolveDayChoices selected = some choices ∧
+      group.Permits (fun id => retained choices id = true) := by
+  obtain ⟨_, free, directed, outside, choices, _, _, hd, _, resolved, rfl, satisfies⟩ :=
+    scope_realizes_choices c selected scope
+  unfold Input.directedChoices at hd
+  obtain ⟨registered, _, hd⟩ := Option.bind_eq_some_iff.mp hd
+  obtain ⟨general8, checked, hd⟩ := Option.bind_eq_some_iff.mp hd
+  simp only [Input.general8Choices, generated] at checked
+  obtain ⟨choice, inside, result⟩ := some_of_mem_mapM checked member
+  obtain ⟨_, _, hd⟩ := Option.bind_eq_some_iff.mp hd
+  obtain ⟨_, _, hd⟩ := Option.bind_eq_some_iff.mp hd
+  obtain ⟨_, _, hd⟩ := Option.bind_eq_some_iff.mp hd
+  obtain rfl := Option.some.inj hd
+  have verified := satisfies choice.rule (List.mem_map.mpr ⟨choice, by
+    simp [List.mem_append, inside], rfl⟩)
+  dsimp only [checkedGeneral8Choice] at result
+  split at result
+  · contradiction
+  · obtain rfl := Option.some.inj result.symm
+    obtain ⟨valid, realizes⟩ := verified
+    obtain ⟨id, hid⟩ := List.length_eq_one_iff.mp valid.2.2.1
+    let kept := (group.examinations.map Prod.fst).filter (fun id => c.selectionKeep id == some true)
+    change kept = [id] at hid
+    have selectedMember : id ∈ kept := by rw [hid]; exact List.mem_singleton.mpr rfl
+    have present := valid.2.2.2 id selectedMember
+    refine ⟨_, resolved, permits_selected_id valid.1 present _ (fun other h => ?_)⟩
+    have realizesOther := realizes other h
+    change (_ ↔ other ∈ kept) at realizesOther
+    rwa [hid, List.mem_singleton] at realizesOther
+
 theorem missing_outside_confirmation_holds_day (c : Input) (selected : Option (List Nat))
     {g : SpecimenSelectionInventory.Entry} {ids : List Nat}
     (required : (g, ids) ∈ c.requiredOutside)
@@ -3127,6 +3211,7 @@ theorem scope_satisfies_registered (c : Input) (selected : Option (List Nat))
   obtain ⟨registeredChoices, checked, rest⟩ := Option.bind_eq_some_iff.mp hd
   obtain ⟨choice, included, projected⟩ :=
     registered_choice_included c checked enough registered generated member
+  obtain ⟨_, _, rest⟩ := Option.bind_eq_some_iff.mp rest
   obtain ⟨ketones, _, rest⟩ := Option.bind_eq_some_iff.mp rest
   obtain ⟨titers, _, rest⟩ := Option.bind_eq_some_iff.mp rest
   obtain ⟨glycemic, _, appended⟩ := Option.bind_eq_some_iff.mp rest
@@ -3384,6 +3469,58 @@ example : (urineAndStool.withoutAdditions none).map (fun r => (r.execution, r.ju
 
 example : ({ urineAndStool with specialUrineFacts := fun _ => none }.withoutAdditions none) =
     none := by decide
+
+private def fecalHemoglobinDay (secondSpecimen : Option Nat) (principal : Nat) : Input :=
+  { (confirmInactive urineDayBase ["notice/D003/paragraph/4/u"]) with
+    rows := [
+      { id := 91, site, item := .fecal .hemoglobinQualitative, specimen := some 1 },
+      { id := 92, site, item := .fecal .hemoglobin, specimen := secondSpecimen }]
+    general8Cotest := fun _ => some (some 1)
+    selectionKeep := fun id => some (id == principal)
+    fecalFacts := fun p =>
+      if h : p.item = .hemoglobinQualitative then
+        some ⟨{ performance := p, d017BacteriaOrProtozoa := some false, hemoglobinMethod := some .immunochromatography }, rfl, by
+          simp [D003.Eligible, Satisfies, D003.conditions, D003.d017Rule, D003.qualitativeRule,
+            D003.quantitativeRule, D003.purposeRule, D003.diagnosisRule, D003.monitoringRule,
+            D003.colonoscopyRule, D003.urinaryPgeSelectionRule, D003.HemoglobinItem, h]
+          repeat' first | apply And.intro | exact h | exact True.intro | rfl | intro premise
+          all_goals simp_all⟩
+      else if h : p.item = .hemoglobin then
+        some ⟨{ performance := p, d017BacteriaOrProtozoa := some false, hemoglobinMethod := some .quantitativeGoldColloid }, rfl, by
+          simp [D003.Eligible, Satisfies, D003.conditions, D003.d017Rule, D003.qualitativeRule,
+            D003.quantitativeRule, D003.purposeRule, D003.diagnosisRule, D003.monitoringRule,
+            D003.colonoscopyRule, D003.urinaryPgeSelectionRule, D003.HemoglobinItem, h]
+          repeat' first | apply And.intro | exact h | exact True.intro | rfl | intro premise
+          all_goals simp_all⟩
+      else none }
+
+example : ((fecalHemoglobinDay (some 1) 91).withoutAdditions none).map
+    (fun r => (r.execution, r.judgment)) = some ([37], 34) := by decide
+
+example : ((fecalHemoglobinDay (some 1) 92).withoutAdditions none).map
+    (fun r => (r.execution, r.judgment)) = some ([41], 34) := by decide
+
+example : ((fecalHemoglobinDay (some 2) 91).withoutAdditions none).map
+    (fun r => (r.execution, r.judgment)) = some ([37, 41], 34) := by decide
+
+example : ({ fecalHemoglobinDay (some 1) 91 with
+    general8Cotest := fun _ => some none }.withoutAdditions none).map (fun r : Breakdown => r.execution) =
+    some [37, 41] := by decide
+
+example : ({ fecalHemoglobinDay (some 1) 91 with
+    general8Cotest := fun _ => none }.withoutAdditions none).isNone = true ∧
+    ({ fecalHemoglobinDay (some 1) 91 with
+      selectionKeep := fun _ => some true }.withoutAdditions none).isNone = true ∧
+    ((fecalHemoglobinDay none 91).withoutAdditions none).isNone = true := by decide
+
+-- 同じ実施を共有する群は採否だけを照合する。実施料の成分は一つ。
+example : let source := D008.hcgChoiceRule.source
+    let general := Sanri.SpecimenNoticeGeneral8.qualitativeQuantitativeRule.source
+    let individual : GroupChoice := ⟨⟨source, [1, 2, 3], 1⟩, [1]⟩
+    let cotest : GroupChoice := ⟨⟨general, [1, 2], 1⟩, [1]⟩
+    (agreeChoices [individual, cotest]).isSome = true ∧
+      ([1, 2, 3].filter (retained [individual, cotest])) = [1] ∧
+      (agreeChoices [individual, { cotest with selected := [2] }]).isNone = true := by decide
 
 private def microscopyRow : Performance UrineSediment.Method :=
   { id := 3, site := urineDaySite, item := .microscopy, specimen := some 3 }

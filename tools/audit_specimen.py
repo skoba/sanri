@@ -1481,7 +1481,7 @@ def check_choice_inventory():
             "型付き選択群内の項目が重複")
     status = dict(projection["generic_generation"])
     require(set(status) == set(actual) | set(outside), "選択群の判定の集合が不一致")
-    accepted = {"generated_checked_shape", "generated_conditional", "typed_viral_antibody"}
+    accepted = {"generated_checked_shape", "generated_conditional", "typed_viral_antibody", "typed_general8"}
     require(all(kind in accepted or kind.startswith("outside/") for kind in status.values()),
             "選択群に未判定の状態が残る")
     require(projection["registered_boundaries"], "適用条件又は起点項目の境界の生成結果が不一致")
@@ -1687,7 +1687,16 @@ def main():
                         help="3a-5mの未判定94件に公開チェック・原本・来歴のレビューを重ねる")
     parser.add_argument("--review-3a-5h", action="store_true",
                         help="3a-5gの固定分母を再分類し、別のローカル報告を出す")
+    parser.add_argument("--review-3a-5o", action="store_true",
+                        help="3a-5nの通則8の4組を接続後のLeanと再照合する")
     options = parser.parse_args()
+    if options.review_3a_5o:
+        from .specimen_general8_review import run_review
+
+        if any(value for key, value in vars(options).items() if key != "review_3a_5o"):
+            parser.error("--review-3a-5o は単独で指定してください")
+        run_review()
+        return
     if options.review_3a_5n:
         from .specimen_supplement import run_review
 

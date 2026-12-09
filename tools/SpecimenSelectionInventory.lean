@@ -18,6 +18,8 @@ private def statusName : GenerationStatus → String
 private def genericStatus (g : Entry) : String :=
   if let some reason := g.outsideReason then "outside/" ++ reprStr reason
   else if g.dayRegistration == some .viralAntibody then "typed_viral_antibody"
+  else if g.dayRegistration == some .general8 then "typed_general8"
+  else if g.unit == .specimenCotest then "outside/typed_general8_only"
   else
   match mode g with
   | .ok _ =>
@@ -30,7 +32,7 @@ private def genericStatus (g : Entry) : String :=
 
 private def dayStatus (g : Entry) : GenerationStatus :=
   match g.dayRegistration with
-  | some .conditional => .confirmed
+  | some .conditional | some .general8 => .confirmed
   | some .viralAntibody => .reading
   | some .identified => if g.unit == .unresolved then .reading else .raw
   | none => g.generation
@@ -61,7 +63,7 @@ private def registeredBoundaries : Bool :=
 private def componentWitness (is : List Nat) : Json := Id.run do
   let entries := is.filterMap (inventory[·]?)
   let registered := entries.filter (fun g =>
-    g.dayRegistration.isSome && g.dayRegistration != some .viralAntibody)
+    g.dayRegistration == some .identified || g.dayRegistration == some .conditional)
   let keys := (entries.flatMap Entry.members).eraseDups
   let rows := syntheticRows keys
   let results := registered.map fun entry =>

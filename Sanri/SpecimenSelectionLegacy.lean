@@ -120,7 +120,7 @@ example : legacyConnections.length = 89 ∧
     (legacyConnections.map (·.references)).Nodup := by decide
 
 set_option maxRecDepth 2048 in
-example : inventory.length = 131 ∧ legacyConnections.all (fun row =>
+example : inventory.length = 134 ∧ legacyConnections.all (fun row =>
     decide row.target.ids.Nodup && row.target.ids.all (fun id => (inventory.map Entry.id).contains id)) = true := by decide
 
 example : (legacyConnections.filter (·.target.ids.isEmpty)).length = 0 ∧

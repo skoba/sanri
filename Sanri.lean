@@ -86,6 +86,7 @@ import Sanri.SpecimenRawIndividual
 import Sanri.SpecimenRawDay
 import Sanri.SpecimenExaminationGeneral
 import Sanri.SpecimenNoticeGeneral8
+import Sanri.SpecimenGeneral8Connections
 import Sanri.ExaminationDrugsMaterials
 import Sanri.Imaging
 import Sanri.Xray

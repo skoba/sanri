@@ -41,7 +41,8 @@ def direction (g : Entry) : Option Direction :=
 /-- 項目対の索引だけで発動を決められると確認した部分を選ぶ。
 それ以外の群は区分別の追加条件・射影の確認を要する。 -/
 def mode (g : Entry) : Except Pending (Nat × Nat × Direction) := do
-  if g.dayRegistration == some .viralAntibody then throw .excludedFromRegistration
+  if g.unit == .specimenCotest || g.dayRegistration == some .viralAntibody then
+    throw .excludedFromRegistration
   if g.members.isEmpty then throw .emptyMembers
   if g.members.any (fun key => ["N002", "N004", "N005", "N005-2", "D313", "D419"].contains key.1) then throw .externalMember
   if g.outsideReason.isSome then throw .excludedFromRegistration

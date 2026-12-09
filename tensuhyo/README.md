@@ -331,3 +331,18 @@ git check-ignore tensuhyo/inventory/3a-5n-{source-inputs,reclassification}.json
 ```
 
 `inventory/3a-5n-source-inputs.json` は3a-5mの94件を原本行位置・コード・表属性で固定します。コード順の関連事例は `provider_by_code`、点検IDの参照行は `condition_rows_by_case` に保存します。各行の `candidate_cases` は観点とコードで抽出した候補、`applicable_checks` はチェック内容と両端の役割を確認した事例です。`check_reviews` に提供元の判断と原文の確認、`lineage` に前後の原本行・更新リストの位置と年月日を保存します。`inventory/3a-5n-reclassification.json` には前後の分類、増減、行別判定と下位状態の集計を保存します。両JSONと原本・変換CSVはGit管理外です。
+
+### 工程3a-4zと3a-5oの通則8
+
+登録告示・通知からD001、D003、D008、D009、D012〜D015の照合箇所を確認します。候補抽出は `SpecimenCatalog.lean` の方式語を対象にし、結果を `inventory/3a-4z-catalog-candidates.json` に保存します。同定根拠、無印の枝や方式併記の扱いは族別の記録を参照してください。[確認範囲](../docs/specimen-cross-division-inventory.md#工程3a-4z)
+
+```sh
+python3 -m tools.specimen_general8_inventory
+sha256sum tensuhyo/inventory/3a-5{h,i,j,k,l,m,n}-reclassification.json > /tmp/sanri-3a-5o-prior.sha256
+lake build
+python3 -m tools.audit_specimen --review-3a-5o
+sha256sum -c /tmp/sanri-3a-5o-prior.sha256
+git check-ignore tensuhyo/inventory/3a-5o-{source-inputs,reclassification}.json
+```
+
+3a-5nの再分類JSON、10月13日版の登録ZIPとLF変換版を使います。 `3a-5o-source-inputs.json` は4組の行位置と端点、正逆原行、表属性、原本・公開チェックの確認、Leanの方式群への対応を保持します。 `3a-5o-reclassification.json` に前後の全表集計と行別判定を保存します。Leanから評価した群の方式と登録表を照合し、両採用の排除を証明する定理を参照します。検体・時間単位の意味の同値性、コード対応とパーサーの正しさの証明は別の課題です。[再判定](../docs/specimen-cross-division-inventory.md#工程3a-5oの通則8の再判定)

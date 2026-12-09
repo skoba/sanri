@@ -1,4 +1,5 @@
 import Sanri.SpecimenCrossDivision
+import Sanri.SpecimenGeneral8Connections
 
 namespace Sanri.MedicalFee.SpecimenSelectionInventory
 
@@ -7,11 +8,11 @@ open Sanri.Logic Sanri.History SpecimenCrossDivision
 abbrev ItemKey := String × String
 
 inductive UnitKind where
-  | simultaneous | specimen | draw | day | month | series | week | examination | organism | virus | specimenOrigin | unresolved
+  | simultaneous | specimen | draw | day | month | series | week | examination | organism | virus | specimenOrigin | specimenCotest | unresolved
   deriving DecidableEq, Repr
 
 inductive DayRegistration where
-  | identified | conditional | viralAntibody
+  | identified | conditional | viralAntibody | general8
   deriving DecidableEq
 
 inductive OutsideReason where
@@ -45,7 +46,19 @@ private def entry (id : String) (unit : UnitKind)
     ⟨.notification, "保医発0305第6号・別添1", "2026-10-07訂正後", id, .unchecked, some "https://www.mhlw.go.jp/content/12400000/001757385.pdf"⟩
   ⟨id, source, members, unit, cardinality, directed, inAuditIndex, dayRegistration, outsideReason⟩
 
-/-- 外部照合索引の構成項目。部分経路の相手や空欄を含む。 -/
+/-- 通則8のうち構成項目を型に対応付けた群。条項IDの末尾は射影の識別子。 -/
+def general8Entry (family : SpecimenGeneral8Connections.Family) : Entry :=
+  let rule := Sanri.SpecimenNoticeGeneral8.qualitativeQuantitativeRule
+  let (suffix, keys, registration) := match family with
+    | .fecalHemoglobin =>
+      ("fecalHemoglobin", ["hemoglobinQualitative", "hemoglobin"], some DayRegistration.general8)
+    | .urineHcg => ("urineHcg", ["hcgQualitative", "hcgSemiquantitative", "hcgQuantitative"], none)
+    | .nonUrineHcg =>
+      ("nonUrineHcg", ["hcgQualitative", "hcgSemiquantitative", "hcgQuantitative"], none)
+  ⟨rule.id ++ "/" ++ suffix, rule.source, keys.map (family.division, ·),
+    .specimenCotest, some (2, 1), some false, false, registration, none⟩
+
+/-- 外部照合索引の構成項目と日次用の確認群。 -/
 def inventory : List Entry := [
   entry "notice/D001/paragraph/3" .simultaneous (some (2, 1))
     [("D001", "albuminQuantitative"), ("D001", "transferrin"), ("D001", "typeIVCollagen")] true (some false),
@@ -432,7 +445,7 @@ def inventory : List Entry := [
   entry "notice/ch2-part3-section4/general/3" .day (some (2, 1))
     [] true (some false)
     (outsideReason := some .shape)
-]
+] ++ ([.fecalHemoglobin, .urineHcg, .nonUrineHcg].map general8Entry)
 
 /-- 条項の規則IDは一覧のIDと照合済み。射影は確認した区分別関数名を保持する。
 原実施からの生成は SpecimenRawDay で接続した範囲を示す。 -/
