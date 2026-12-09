@@ -6,7 +6,8 @@ from tools.specimen_reclassification import (
     DIFFERENCE, OUTSIDE, REFERENCE_REASON, SIMULTANEOUS_REASON, SOURCE_CONFLICT, UNKNOWN, UNMODELED,
     frequency, inclusion, monthly, pair_signature,
     review_d004_2_references, review_master_record, review_non_simultaneous,
-    review_simultaneous, review_simultaneous_references, reviewed_classification,
+    remaining_simultaneous_rows, review_remaining_simultaneous, review_simultaneous,
+    review_simultaneous_references, reviewed_classification,
     simultaneous, simultaneous_classification,
 )
 
@@ -149,6 +150,41 @@ class SpecimenReclassificationTests(unittest.TestCase):
         special = dict(row, direction="3", special=True)
         self.assertEqual(simultaneous_classification(
             special, dict(finding, direction="3", special=True), reference_review=True), UNKNOWN)
+
+    def test_remaining_simultaneous_review_checks_baseline_and_preserves_other_rows(self):
+        table = "exclusion_simultaneous"
+        version = dict(as_of="2001-01-01", master_source="合成", table_source="合成")
+        record = SimpleNamespace(division="D999", item=1, name="合成検査", point_kind="3",
+                                 points_text="99", ref_division=None, ref_item=0)
+        fields = dict(codes=["a", "b"], unit=table, limit=None, special=False, direction="3")
+        row = dict(fields, classification=UNKNOWN, reason="合成の理由", lines=[11, 12],
+                   candidate_clauses=[], lean_candidates=[])
+        special = dict(row, lines=[21, 22], special=True)
+        reviewed_earlier = dict(row, lines=[31, 32], source_review={"reason": "前工程"})
+        previous = dict(version, rows={table: [row, special, reviewed_earlier]},
+                        after={table: {UNKNOWN: 3}}, code_correspondence={}, references={})
+        baseline = dict(version, rows={table: [row, special]})
+        finding = dict(fields, position=row["lines"], clauses=[], lean_candidates=[],
+                       master=[review_master_record(record)] * 2, pdf_pages={"notice": [2]},
+                       reason="合成根拠", endpoint_review=["両端"], clause_review=["併施"],
+                       table_review="同時", lean_review="確認済み群", source_scope="該当",
+                       target_confirmed=True, unit_confirmed=True, direction_confirmed=True,
+                       projection=DIFFERENCE)
+        special_finding = dict(finding, position=special["lines"], special=True)
+        reviewed = dict(version, findings={table: [finding, special_finding]}, source_search={})
+        records = {"a": record, "b": record}
+
+        self.assertEqual(remaining_simultaneous_rows(previous, baseline), [row, special])
+        result = review_remaining_simultaneous(previous, version, records, reviewed, baseline)
+        self.assertEqual(result["delta"][table], {UNKNOWN: -1, DIFFERENCE: 1})
+        self.assertEqual(result["rows"][table][0]["source_review"], finding)
+        self.assertEqual(result["rows"][table][1]["classification"], UNKNOWN)
+        self.assertEqual(result["rows"][table][2], reviewed_earlier)
+        with self.assertRaisesRegex(ValueError, "3a-5i"):
+            remaining_simultaneous_rows(previous, dict(baseline, rows={table: [row]}))
+        with self.assertRaisesRegex(ValueError, "固定分母"):
+            review_remaining_simultaneous(
+                previous, version, records, dict(reviewed, findings={table: [finding]}), baseline)
 
     def test_frequency_keeps_unit_and_variant(self):
         row = {"codes": ["a"], "unit": "141", "limit": 1, "special": False}

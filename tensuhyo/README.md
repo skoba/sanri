@@ -305,3 +305,15 @@ python3 -m tools.audit_specimen --lean-ledger specimen-lean-ledger.json --check-
 sha256sum -c /tmp/sanri-3a-5l-prior.sha256
 git check-ignore tensuhyo/inventory/3a-5l-{source-inputs,reclassification}.json
 ```
+
+### 工程3a-5mの同時背反の再判定
+
+3a-5lと同じ版を使用します。3a-5lの同時背反で情報不足かつ `source_review` のない行を、3a-5iの行と照合して対象にします。 `inventory/3a-5m-source-inputs.json` を3a-5lと同じ行形式で用意し、候補配列は前工程から写します。実際に確認した条項・頁・発動と方向は `clause_review`、検体・告示項・既存Lean項目は `endpoint_review` に記録します。 `source_search` に原本の確認範囲を記録します。出力の `before` は3a-5lの集計で、対象行だけに今回の `source_review` を追加します。[条項別判定](../docs/specimen-cross-division-inventory.md#工程3a-5mの同時背反の残り13組の再判定)
+
+```sh
+sha256sum tensuhyo/inventory/3a-5{h,i,j,k,l}-reclassification.json > /tmp/sanri-3a-5m-prior.sha256
+python3 -m tools.specimen_reclassification
+python3 -m tools.audit_specimen --lean-ledger specimen-lean-ledger.json --check-projection --review-3a-5h --review-3a-5j --review-3a-5k --review-3a-5l --review-3a-5m
+sha256sum -c /tmp/sanri-3a-5m-prior.sha256
+git check-ignore tensuhyo/inventory/3a-5m-{source-inputs,reclassification}.json
+```

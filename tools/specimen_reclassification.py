@@ -1,4 +1,4 @@
-"""工程3a-5h〜3a-5l。登録版の監査結果に原本レビューを重ねる。"""
+"""工程3a-5h〜3a-5m。登録版の監査結果に原本レビューを重ねる。"""
 
 from collections import Counter
 from functools import partial
@@ -373,6 +373,36 @@ def review_simultaneous_references(previous, audit, records, reviewed, reference
     return result
 
 
+def remaining_simultaneous_rows(previous, baseline):
+    """3a-5iから未判定を引き継ぎ、3a-5lまでに原本レビューがない対を返す。"""
+    if any(previous[key] != baseline[key] for key in ("as_of", "master_source", "table_source")):
+        raise ValueError("同時背反の基準日・資料版が異なります")
+    table = "exclusion_simultaneous"
+    prior = {tuple(review_position(row)): row for row in baseline["rows"][table]}
+    candidates = []
+    for row in previous["rows"][table]:
+        if row["classification"] != UNKNOWN or "source_review" in row:
+            continue
+        original = prior.get(tuple(review_position(row)))
+        fields = ("codes", "classification", "reason", "unit", "limit", "direction", "special")
+        if original is None or any(row[key] != original[key] for key in fields):
+            raise ValueError("未判定の同時背反が3a-5iの行と対応しません")
+        candidates.append(row)
+    return candidates
+
+
+def review_remaining_simultaneous(previous, audit, records, reviewed, baseline):
+    """3a-5lで引き継いだ未判定対に原本レビューを重ねる。"""
+    table = "exclusion_simultaneous"
+    candidates = remaining_simultaneous_rows(previous, baseline)
+    positions = {tuple(review_position(row)) for row in candidates}
+    result = review_source_findings(
+        previous, audit, records, reviewed, {table: len(candidates)}, positions=positions)
+    result.update(code_correspondence=previous["code_correspondence"],
+                  references=previous["references"], source_search=reviewed["source_search"])
+    return result
+
+
 def simultaneous_classification(row, finding, *, reference_review=False):
     if (row["unit"] != "exclusion_simultaneous" or row["direction"] not in {"1", "2", "3"}
             or (not reference_review and (row["direction"] != "3" or row["special"]))):
@@ -398,7 +428,7 @@ def simultaneous_classification(row, finding, *, reference_review=False):
     return reviewed_classification(row, finding)
 
 
-def review_source_findings(previous, audit, records, reviewed, expected, *, reason=None):
+def review_source_findings(previous, audit, records, reviewed, expected, *, reason=None, positions=None):
     """固定した未判定行に原本位置・端点・表属性でレビューを結合する。"""
     version_keys = ("as_of", "master_source", "table_source")
     version = {key: previous[key] for key in version_keys}
@@ -410,11 +440,13 @@ def review_source_findings(previous, audit, records, reviewed, expected, *, reas
     rows = {table: list(items) for table, items in previous["rows"].items()}
     before = previous["after"]
     after = {table: Counter(counts) for table, counts in before.items()}
-    classify = reviewed_classification if reason is None else partial(
-        simultaneous_classification, reference_review=reason == REFERENCE_REASON)
+    detailed_review = reason == REFERENCE_REASON or positions is not None
+    classify = reviewed_classification if reason is None and positions is None else partial(
+        simultaneous_classification, reference_review=detailed_review)
     for table, count in expected.items():
         candidates = [(index, row) for index, row in enumerate(rows[table])
-                      if row["classification"] == UNKNOWN and (reason is None or row["reason"] == reason)]
+                      if row["classification"] == UNKNOWN and (reason is None or row["reason"] == reason)
+                      and (positions is None or tuple(review_position(row)) in positions)]
         findings = {}
         for finding in reviewed["findings"][table]:
             position = tuple(finding["position"])
@@ -433,7 +465,7 @@ def review_source_findings(previous, audit, records, reviewed, expected, *, reas
                 raise ValueError(f"レビューと基準日マスターが対応しません: {table}")
             if (not all(finding.get(key) for key in ("pdf_pages", "reason"))
                     or not (finding.get("clauses")
-                            or (reason == REFERENCE_REASON and finding.get("clause_review")))):
+                            or (detailed_review and finding.get("clause_review")))):
                 raise ValueError(f"レビューの根拠がありません: {table}")
             classification = classify(row, finding)
             after[table][UNKNOWN] -= 1
