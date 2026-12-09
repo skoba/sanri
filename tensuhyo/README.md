@@ -317,3 +317,17 @@ python3 -m tools.audit_specimen --lean-ledger specimen-lean-ledger.json --check-
 sha256sum -c /tmp/sanri-3a-5m-prior.sha256
 git check-ignore tensuhyo/inventory/3a-5m-{source-inputs,reclassification}.json
 ```
+
+### 工程3a-5nの追加資料による再判定
+
+2026-12-09の取得一覧 `inventory/3a-5n-downloads.json` と取得済み58ファイルを、一覧の相対パスどおりに配置します。基準診療日2026-10-22の比較には10月13日版を使い、12月1日版は来歴に使います。登録コマンドは固定ハッシュを検査し、取得元別の `sources.json` と12月版のLF変換ファイルを再生成します。PDFにはローカルのPopplerを使います。追加のPythonパッケージは不要です。[資料の取得元と確認範囲](../docs/source-register.md#工程3a-5nの追加資料)
+
+```sh
+sha256sum tensuhyo/inventory/3a-5{h,i,j,k,l,m}-reclassification.json > /tmp/sanri-3a-5n-prior.sha256
+python3 -m tools.specimen_supplement --register
+python3 -m tools.audit_specimen --review-3a-5n
+sha256sum -c /tmp/sanri-3a-5n-prior.sha256
+git check-ignore tensuhyo/inventory/3a-5n-{source-inputs,reclassification}.json
+```
+
+`inventory/3a-5n-source-inputs.json` は3a-5mの94件を原本行位置・コード・表属性で固定します。コード順の関連事例は `provider_by_code`、点検IDの参照行は `condition_rows_by_case` に保存します。各行の `candidate_cases` は観点とコードで抽出した候補、`applicable_checks` はチェック内容と両端の役割を確認した事例です。`check_reviews` に提供元の判断と原文の確認、`lineage` に前後の原本行・更新リストの位置と年月日を保存します。`inventory/3a-5n-reclassification.json` には前後の分類、増減、行別判定と下位状態の集計を保存します。両JSONと原本・変換CSVはGit管理外です。

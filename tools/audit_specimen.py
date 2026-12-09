@@ -1683,9 +1683,19 @@ def main():
                         help="3a-5kの準用・項目未確定の同時背反33組に原本レビューを重ねる")
     parser.add_argument("--review-3a-5m", action="store_true",
                         help="3a-5lまで原本レビューを引き継いだ同時背反に原本レビューを重ねる")
+    parser.add_argument("--review-3a-5n", action="store_true",
+                        help="3a-5mの未判定94件に公開チェック・原本・来歴のレビューを重ねる")
     parser.add_argument("--review-3a-5h", action="store_true",
                         help="3a-5gの固定分母を再分類し、別のローカル報告を出す")
     options = parser.parse_args()
+    if options.review_3a_5n:
+        from .specimen_supplement import run_review
+
+        if any((options.review_3a_5h, options.review_3a_5j, options.review_3a_5k,
+                options.review_3a_5l, options.review_3a_5m, options.check_projection, options.lean_ledger)):
+            parser.error("--review-3a-5n は単独で指定してください")
+        run_review()
+        return
     backlog = read_index("specimen-backlog.json")
     require(backlog["revision_as_of"] == DAY.isoformat(), "通知索引の基準日が異なる")
     divisions = {r["code"] for r in backlog["rows"]}

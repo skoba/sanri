@@ -85,6 +85,7 @@ import Sanri.SpecimenRapidDesignation
 import Sanri.SpecimenRawIndividual
 import Sanri.SpecimenRawDay
 import Sanri.SpecimenExaminationGeneral
+import Sanri.SpecimenNoticeGeneral8
 import Sanri.ExaminationDrugsMaterials
 import Sanri.Imaging
 import Sanri.Xray

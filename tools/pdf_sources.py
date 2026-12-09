@@ -106,7 +106,8 @@ def read_downloads(group: str) -> list[dict]:
     if manifest.resolve() != manifest:
         raise ValueError(f"登録先にシンボリックリンクがあります: {group}")
     listing = json.loads(manifest.read_text(encoding="utf-8"))
-    downloads = listing["downloads"]
+    downloads = [row for row in listing["downloads"]
+                 if row["path"] not in SPECIMEN_3A_5N_DOWNLOADS.get(f"mhlw/r08/{group}", {})]
     registered = (R08_DOWNLOADS | R08_SUPPLEMENTARY_DOWNLOADS)[group]
     if (len(downloads) != len(registered)
             or {row["path"]: row["sha256"] for row in downloads} != registered):
@@ -116,3 +117,78 @@ def read_downloads(group: str) -> list[dict]:
              "discovery": "listed_on_source_page", "acquisition": "downloaded",
              "content_at_registration": "unreviewed", "formalization_this_round": "not_started"}
             for row in downloads]
+
+
+# 工程3a-5n、2026-12-09取得の固定資料。
+SPECIMEN_3A_5N_DOWNLOADS = {
+    "hpdx/computer-check/2026-10-30": {
+        "20261030_CC_JIREI_HONBUTENKENJOUKEN.zip": "ccb040c9b87b700d9c3a9c7a8b23e5a466eda19bb8945465f733c31f59c378e2",
+        "20261030_CC_JIRE_CHECKMASTA.zip": "2d9166e128d48e51c3fe98afe1f683696cc808be73a2111bbcbe9f6833626716",
+        "20261030_CC_SIYO_CHECKMASTA.pdf": "db814b3167c1dcfd2e45de53c6958b882e2e4038b8c95f3d8eb5897dc1386766",
+        "20261030_CC_SIYO_HONBUTENKENJOUKEN.zip": "3f2e5d7a1ed30e761c42fb32ee69a7b0d2be6044cbfa81425762a2d98798ca35",
+        "cc_jirei_koushin_20261030.pdf": "039cd6372594d0676fe0098182649721aec3ecb47de3188da03f7885d6873091",
+        "cc_siyo_koushin_20261030.pdf": "bac6b69f2ef61381f0b4335e76c755873e932b03b7c20ecdc7a08502692b7fce",
+    },
+    "hpdx/review-cases": {
+        "atukai_jirei_all_ichiran.xlsx": "a7c7f7cb95a1371d6eb6679e4d4d98ca65729860036e967895a0bd5b356d70ef",
+        "atukai_jirei_all_koumoku.pdf": "511801a7637b01689a5e98798b254f6f1ea6679cdd15ff4a4d91ab69e9a5ca3b",
+    },
+    "ika/2026-12-01": {
+        "tensuhyo_01.pdf": "6fcb3c132b5d1b92f6ab6b1bca53a712caea8e5ab8b57a043a77c48053b1e1f6",
+        "tensuhyo_02.zip": "5b17c4654b3d3b61239e431b5ed03b6b850a61a2f0f8cfa0ba67684e83e2f5aa",
+    },
+    "ika/update-lists": {
+        "i_kaiteinaiyo_20260306.zip": "93e7696cc37ac351abc015909a6b39d89954eece91dfc8f0a2c8e72557b18f5c",
+        "i_kaiteinaiyo_20260318.zip": "fddebdc0a46046434517d7e4242952d919acfdb7e9789fda32090cee29b90e72",
+        "i_kaiteinaiyo_20260326.zip": "93b2b47fb850cdc031b75bcca998680071b79928761ff01027a68556c6da3b00",
+        "i_kaiteinaiyo_20260401.zip": "072308df414fcd471c2093fe988387d37d24a716b1c8dfbd8fabc9a0918e4dcb",
+        "i_kaiteinaiyo_20260410.zip": "74d433762db933f058e89f27447722ba57ab18e54f73355077004d147eaa675c",
+        "i_kaiteinaiyo_20260417.zip": "ce2e46042f5b43b38343f444ed5819302df75dedff050a2ac75e77c25be31a1a",
+        "i_kaiteinaiyo_20260501.zip": "7a0bd51cccf45e4e1f448b3eb8931888b8680403962f2531568480d67cddceb8",
+        "i_kaiteinaiyo_20260601.zip": "6642b27055de2ce6f91b6e6f1629b3b94398c11ded73613c2e27b584936a5a3d",
+        "i_kaiteinaiyo_20260619.zip": "401ae3690f52eb1ca0a997b4398fdaeed0ad5b87bc345512df20c076ada4db6c",
+        "i_kaiteinaiyo_20260701.zip": "e2d3c2f23a66a8f190cbb6c3e103605e41b891e61d550295e155360d669b0688",
+        "i_kaiteinaiyo_20260724.zip": "795b9e7ad8365084820c11662eae60df78b05494ccc8be53844e4c506c81ded7",
+        "i_kaiteinaiyo_20260731.zip": "07fa44b224db77449f8456cf6b7b5b54863dfc3279684d4f7bbcd82bd5b11d50",
+        "i_kaiteinaiyo_20260901.zip": "83131c8b92e0bef5e2ebddef27bfcc155965d88bc4a2dd9e28ba4ca5fceb8793",
+        "i_kaiteinaiyo_20261001.zip": "ccf04ca824a6ed6add163862f9f996b256f245169f6176f35ffe66377e307486",
+        "i_kaiteinaiyo_20261013.zip": "98f4e79e79b68ff3fcd75f1e3ad20ed07f14280baf1bb6e83dc6d68c731d455c",
+        "i_kaiteinaiyo_20261102.zip": "a042739cb4c6964a8baa4474258aef65afac86f848a0f40c6ca37f30f9539348",
+        "i_kaiteinaiyo_20261201.zip": "6480e405bd6952d2071c7785992928a0ee7ea9464bd5f2aceaed02d3160e2f26",
+    },
+    "mhlw/r06/clarifications": {
+        "r06-clarification-01-20240328.pdf": "e9f720d206e234e393a0834ee9b4ea3db3182539b6ccf1bc81dec5d4f8006695",
+        "r06-clarification-02-20240412.pdf": "4221c46abe2c61c4d1f2d5c6ac0b23c64c8eb0aa4870c2dfcb0b1a4900482167",
+        "r06-clarification-03-20240426.pdf": "44dac9a31d0959a4444bf8f6ee4dcdf18dd7c7b1d512fbda91cb140c83803b1f",
+        "r06-clarification-04-20240510.pdf": "0c6d53ffce1a52c544de964e3d386d1403e703a274521b940c84a09d3850439c",
+        "r06-clarification-05-20240517.pdf": "dc7be5cc3468667e27d57af2d265a1c0fbeae61ea3598d1ea214d77bb5f2b5e8",
+        "r06-clarification-06-20240530.pdf": "4824fc884970caa8ca412b6a84384b1134e40b058b808c7e87086c02fd99183a",
+        "r06-clarification-07-20240531.pdf": "774f33e4f70b49fa2ebb53f5f5838ed46ec778e5ae9cf162231a5afa4ec5583b",
+        "r06-clarification-08-20240618.pdf": "58478ac10a95bff7b0f68d5f62a72aae236b7cf0430fae7a4a4f98dc454fa83e",
+        "r06-clarification-09-20240620.pdf": "1a305cdb90149ed9b09dddf91140e8bd80033ac5df952fb2e5a5785d32c9ee94",
+        "r06-clarification-10-20240711.pdf": "23dd48195fd9c7f23ed175fa66b0b6f2b1c371b13f3e81f30bacf4eb7a548c2d",
+        "r06-clarification-11-20240829.pdf": "feb4d91df2078a6d6f19b3e8bb2a0fffbc1675e63fc70460d6be2c02b01356ee",
+        "r06-clarification-12-20240927.pdf": "bceaa3b312da097cd61ceb0244d4163c5c80c765e44200f7f6a82f0f4679b34f",
+        "r06-clarification-13-20241028.pdf": "d7735a577e3b2bf193927f652abb92b5eacee9192116513c05650cd8cc7c3f92",
+        "r06-clarification-14-20241105.pdf": "3194573cde6f74374d00261ef8117f37029d5936b4f903b6dbc46e6556424c54",
+        "r06-clarification-15-20241126.pdf": "70703cd62a3288616b3b35e6e4ea9aa81a06dc4608829fa68c654c05c44cf84c",
+        "r06-clarification-16-20241206.pdf": "07ebd5ae02a508df9ddd95dd267776f4fb02b0a9084a099b6943d925d69c4c84",
+        "r06-clarification-17-20241218.pdf": "708a5c1c5dc06ebed7c8ac4556ae263c43c902230cdbb3b68811876035ec23c4",
+        "r06-clarification-18-20250116.pdf": "81423baf61439ed623ca505f9bd7e5a6fbda3b0fc71d668e26d8cb535427e220",
+        "r06-clarification-19-20250130.pdf": "a9f8bb009d9a883c7df4db7c2a47a8b7ec8327759ca55d118aec5dcfc338ff4e",
+        "r06-clarification-20-20250226.pdf": "a14d8a1c72f942dc1e4be36dd1814a637e268b8e5487c8c5de5aaab795f25711",
+        "r06-clarification-21-20250318.pdf": "0623c942219abd96d2c9244073f7e2d8eeaaa8b771fb295514ec527bb2f53b96",
+        "r06-clarification-22-20250324.pdf": "8b602c009e533a0de0b03b5cd00930df655c9e71f09e49807e75cb42d6d06464",
+        "r06-clarification-23-20250409.pdf": "dcddd42e43ebb4b7cebe4f02c5167248294df81ad8a38442ff1d147f96d77eb8",
+        "r06-clarification-24-20250425.pdf": "93db3ade139caff3a0d57d871c05f67950d4f80fba6416b8d685057c2aed1bea",
+        "r06-clarification-25-20250519.pdf": "2410815adfbea7b0c7228d3eb50562c5f808c6af3b683a1989020ca00713dbcb",
+        "r06-clarification-26-20250520.pdf": "24bf149846827921d0fa1600e5bd7ad7c6cdb7a084f54a8cada0492ec37dc507",
+        "r06-clarification-27-20250529.pdf": "aba76e5bcaf11b025047af3f91c3d954e152c20cfe033ac15683cb59d1b29a21",
+        "r06-clarification-28-20250806.pdf": "2b180094e719f5402ca39ef53f5694fcb0a5027c32a42bbd9f5b70747376fa35",
+        "r06-clarification-29-20250916.pdf": "ac947eb24a8f358b7a1037c4e1a29703eb55d66532bcf9f29764153245c9bdd8",
+        "r06-clarification-30-20251020.pdf": "6526951565b926d6cfc52d16d158a5b4fbaa5799c203fc0d4ec0d4fdb43af3ad",
+    },
+    "mhlw/r08/corrections": {
+        "correction-20261202.pdf": "46e08ead20ffef358bbd3321c81f5969a5805267b1453c930477835ee70fb01f",
+    },
+}

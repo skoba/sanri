@@ -67,6 +67,7 @@ PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests
 | 範囲 | 主な内容 | 実装 |
 | --- | --- | --- |
 | 第３部通則１〜７、第１節通則、第１款通則１〜３ | 実施料・判断料・採取・薬剤・材料の合算、近似検査、対称器官、委託、遠隔検査実施料、緊急・迅速加算 | [Examinations.lean](./Sanri/Examinations.lean) |
+| 第３部通知通則８ | 同一検体・同一区分で併施した定性・半定量・定量の所定点数の採否 | [SpecimenNoticeGeneral8.lean](./Sanri/SpecimenNoticeGeneral8.lean) |
 | Ｄ０００〜Ｄ００３ 尿・糞便等検査 | 各項目の点数、院内条件、他区分準用、尿沈渣とＤ０１７の主検査、染色加算、Ａ００２包括との接続 | [UrineFecalTests.lean](./Sanri/UrineFecalTests.lean) |
 | Ｄ００９〜Ｄ０２３－２ 検体検査の項目表 | 287行の名称・点数。枝番号と同一点数の別検査を識別 | [SpecimenCatalog.lean](./Sanri/SpecimenCatalog.lean) |
 | 同範囲の算定規則 | 複数項目包括、同一採血の上限、施設・患者条件、微生物加算、尿検査からの準用、D012・D014の一部通知条件、D023(42)(43)の個別準用評価 | [SpecimenRules.lean](./Sanri/SpecimenRules.lean) |
