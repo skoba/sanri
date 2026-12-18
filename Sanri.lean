@@ -61,6 +61,9 @@ import Sanri.D023Outpatient
 import Sanri.SpecimenJudgmentRouting
 import Sanri.PhysiologicalExaminations
 import Sanri.Cardiorespiratory
+import Sanri.CardiorespiratoryTariff
+import Sanri.CardiorespiratoryOutpatient
+import Sanri.CaseStudies.Cardiorespiratory
 import Sanri.UltrasoundMonitoring
 import Sanri.SpecimenCollection
 import Sanri.D400

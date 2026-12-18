@@ -4,7 +4,7 @@ namespace Sanri.MedicalFee.Cardiorespiratory
 
 /-! 呼吸循環機能検査等の通則１・２、Ｄ２００〜Ｄ２１４－２。
 同月の同一検査、一連・開始日・同日実施、主たる検査、施設基準は呼出元で管理する。
-点数は1/100点単位で保持し、提示文にない丸めをしない。 -/
+点数は1/100点単位で保持し、節通知４に該当する再検時だけ四捨五入する。 -/
 
 inductive Item where
   | lungVolumes | flowVolumeCurve | functionalResidualCapacity | respiratoryGasAnalysis | separateLungFunction
@@ -139,7 +139,7 @@ def catheterExtras (c : CatheterContext) : Option Nat :=
     if monthly.length ≥ 2 && c.principal.isNone then none
     else if c.principal.any (fun p => !monthly.contains p) then none
     else
-      let selected := if monthly.length ≥ 2 && c.principalAdditionClaimedThisMonth then []
+      let selected := if c.principalAdditionClaimedThisMonth then []
         else if monthly.length ≥ 2 then current.filter (fun p => c.principal == some p)
         else current
       some ((c.additions.eraseDups.map catheterAdditionPoints).sum +
@@ -152,7 +152,7 @@ structure Context where
   completedYears : Nat := 20
   newborn : Bool := false
   priorExecutionsThisMonth : Nat := 0
-  /-- 個別規定により90％にしないことが確定した場合だけ指定する。 -/
+  /-- 旧入力互換用。通知共通(2)アにより例外は項目から決定する。 -/
   repeatExceptionApplies : Bool := false
   respiratoryJudgmentClaimedThisMonth : Bool := false
   durationMinutes : Nat := 0
@@ -243,19 +243,25 @@ structure Assessment where
   filmHundredths : Nat := 0
   deriving DecidableEq, Repr
 
-def Assessment.totalHundredths (a : Assessment) : Nat :=
+def Assessment.unroundedHundredths (a : Assessment) : Nat :=
   (a.baseHundredths + a.ageAdditionHundredths + a.otherAdditionsHundredths) *
     a.repeatRateTenths / 10 + a.gasHundredths + a.filmHundredths
 
-/-- 90％は本体・当該検査の加算に適用し、購入価格由来のガス・Ｅ４００フィルムは別に合算する。 -/
-def assess (c : Context) : Option Assessment := do
+/-- 第３節通知４。再検と年齢加算が重なる場合に両率適用後の検査分を四捨五入する。 -/
+def Assessment.totalHundredths (a : Assessment) : Nat :=
+  let separate := a.gasHundredths + a.filmHundredths
+  if a.repeatRateTenths = 9 && a.ageAdditionHundredths > 0 then
+    (a.unroundedHundredths - separate + 50) / 100 * 100 + separate
+  else a.unroundedHundredths
+
+def assessWithBase (c : Context) (scheduled : Option Nat) : Option Assessment := do
   if !c.insuranceMedicalInstitution || !c.performed ||
       (c.item = .implantedEcg && !c.facilityStandardMet) ||
       (isWalking c.item && !c.facilityStandardNotified) ||
       (c.item = .asthmaExercise && !c.asthmaAssessmentOrTreatmentPurpose) then none
   else
     let age ← PhysiologicalExaminations.ageGroup c.completedYears c.newborn
-    let base ← basePoints c
+    let base ← scheduled
     match inclusion c with
     | some included => some { included := some included }
     | none =>
@@ -281,16 +287,18 @@ def assess (c : Context) : Option Assessment := do
         ageAdditionHundredths := ageAddition
         otherAdditionsHundredths := 100 * extra
         repeatRateTenths := if code c.item ≥ 206 && decide (c.priorExecutionsThisMonth ≥ 1) &&
-          !c.repeatExceptionApplies then 9 else 10
+          c.item != .externalEcgDiagnosis && c.item != .externalStressEcgDiagnosis then 9 else 10
         gasHundredths := 10 * c.gasPurchaseYen
         filmHundredths := if isCardiacCatheter c.item then 100 * c.catheter.filmPoints else 0 }
+
+def assess (c : Context) : Option Assessment := assessWithBase c (basePoints c)
 
 /-- 日次の同日包括を実施一覧から導く。別算定するＤ２００〜Ｄ２０４があれば
 Ｄ２０５を１件だけ加える。月内のＤ２０５算定済み情報は各 Context で共有する。 -/
 def assessDay (contexts : List Context) : Option (List Assessment) := do
   let performed := contexts.filter (fun c => c.performed)
   let sameDay := contexts.map (fun c => { c with
-    sameDayStressEcg := c.sameDayStressEcg || performed.any (fun x => decide (code x.item = 209))
+    sameDayStressEcg := c.sameDayStressEcg || performed.any (fun x => decide (code x.item = 209 ∧ x.item ≠ Item.externalStressEcgDiagnosis))
     sameDayCardiopulmonaryExercise := c.sameDayCardiopulmonaryExercise || performed.any (fun x => isD211 x.item)
     sameDayWalking := c.sameDayWalking || performed.any (fun x => isWalking x.item) })
   let prepared := sameDay.foldl (fun acc c =>
@@ -346,7 +354,7 @@ example : dayTotal [req .lungVolumes, req .flowVolumeCurve] = some 33000 := by d
 example : dayTotal [{ req .lungVolumes with respiratoryJudgmentClaimedThisMonth := true }] = some 9000 := by decide
 example : total { req .lungVolumes with priorExecutionsThisMonth := 1 } = some 9000 := by decide
 example : total { req .ecg12Lead with priorExecutionsThisMonth := 1 } = some 11700 := by decide
-example : total { req .ecg12Lead with priorExecutionsThisMonth := 2, repeatExceptionApplies := true } = some 13000 := by decide
+example : total { req .ecg12Lead with priorExecutionsThisMonth := 2, repeatExceptionApplies := true } = some 11700 := by decide
 example : total { req .lungVolumes with gasPurchaseYen := 123 } = some 10230 := by decide
 example : total { req .lungVolumes with completedYears := 2 } = some 15300 := by decide
 example : total { req .rightHeartCatheter with completedYears := 0, newborn := true } = some 1440000 := by decide
@@ -393,7 +401,7 @@ example : analysisIncluded .holter = true := rfl
 example : analysisIncluded .implantedEcg = true := rfl
 
 example : dayTotal [req .respiratoryJudgment, req .respiratoryJudgment] = some 14000 := by decide
-example : total { req .ecg12Lead with completedYears := 2, priorExecutionsThisMonth := 1 } = some 19890 := by decide
+example : total { req .ecg12Lead with completedYears := 2, priorExecutionsThisMonth := 1 } = some 19900 := by decide
 example : total { req .cardiacOutput with completedYears := 2, cardiacOutputCatheterInserted := true, catheterInsertionStartDay := true } = some 246500 := by decide
 
 end Sanri.MedicalFee.Cardiorespiratory

@@ -90,6 +90,34 @@ private def pointRow (division item kind : String) (number branch : Nat)
 private unsafe def evalNat (fn : Name) (item : Expr) : MetaM Nat :=
   evalExpr Nat (mkConst ``Nat) (mkApp (mkConst fn) item)
 
+open Cardiorespiratory in
+private unsafe def respiratoryRows : MetaM (List Json) := do
+  let base ← (← constructors ``Outpatient.Tariff).mapM fun ctor => do
+    let t ← evalExpr Outpatient.Tariff (mkConst ``Outpatient.Tariff) (mkConst ctor)
+    let r := t.rate
+    return pointRow r.division ctor.getString! (if r.isNote then "note" else "base")
+      r.number r.branch (some r.points)
+  let catheter ← (← constructors ``CatheterAddition).mapM fun ctor => do
+    let p ← evalNat ``catheterAdditionPoints (mkConst ctor)
+    return pointRow "D206" ctor.getString! "note"
+      (if ctor == ``CatheterAddition.intracardiacUltrasound then 10 else 2) 0 (some p)
+  let ages := [Item.rightHeartCatheter, .leftHeartCatheter].flatMap fun i =>
+    [true, false].map fun newborn =>
+      pointRow "D206" (reprStr (i, newborn)) "note" 1 0
+        ((assess { item := i, completedYears := 0, newborn }).map (·.ageAdditionHundredths / 100))
+  let additions : List (String × Nat × Cardiorespiratory.Context) :=
+    [("D206", 3, { item := .rightHeartCatheter, catheter := { intravascularUltrasound := true } }),
+     ("D206", 4, { item := .rightHeartCatheter, catheter := { flowReserve := .ordinary } }),
+     ("D206", 5, { item := .rightHeartCatheter, catheter := { flowReserve := .hemodynamicAnalyzer } }),
+     ("D206", 6, { item := .rightHeartCatheter,
+                   catheter := { angioscopy := true, angioscopyStandardNotified := true } }),
+     ("D207", 1, { item := .cardiacOutput, cardiacOutputCatheterInserted := true,
+                   catheterInsertionStartDay := true }),
+     ("D210", 2, { item := .holter, durationMinutes := 10080 }),
+     ("D211", 3, { item := .cycleCardiopulmonary, continuousGasAnalysisForSpecifiedPurpose := true })]
+  return base ++ catheter ++ ages ++ additions.map fun (d, n, c) =>
+    pointRow d (reprStr c.item) "note" n 0 ((assess c).map (·.otherAdditionsHundredths / 100))
+
 private unsafe def points : MetaM (List Json) := do
   let blood ← (← constructors ``BloodMorphology.Item).mapM fun ctor => do
     let item := mkConst ctor
@@ -357,7 +385,7 @@ private unsafe def points : MetaM (List Json) := do
       ("D419", 4, .anteriorChamberFluid), ("D419", 5, .adrenalVenousSampling)]
   let collectionNotes := collectionInfants.map fun (code, noteNumber, item) =>
     pointRow code "infant" "note" noteNumber 0 (some (SpecimenCollection.infantPoints item 0))
-  return [generalUrine] ++ generalAdditions ++ remote ++ specialUrine ++ [stripRatio] ++ sediment ++ fecal ++ blood.flatten ++ chemistry.reverse ++ puncture ++ [cxcl10, methylation] ++
+  return (← respiratoryRows) ++ [generalUrine] ++ generalAdditions ++ remote ++ specialUrine ++ [stripRatio] ++ sediment ++ fecal ++ blood.flatten ++ chemistry.reverse ++ puncture ++ [cxcl10, methylation] ++
     tumor ++ tumorNotes ++ coagulation ++ coagulationNotes ++ [leukemia] ++ bcrAbl ++
     genetic ++ geneticBundle ++ chromosome ++ [banding] ++ gene ++
     [ccr4, fusion, egfr, egfrReduction] ++ residualDisease ++ oncology ++ [nudt15, apoe] ++

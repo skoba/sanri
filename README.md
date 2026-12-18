@@ -74,7 +74,7 @@ PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests
 | 同範囲の検証例 | 包括・上限・欠落情報・施設条件・対象検査の違い等 | [SpecimenTestsChecks.lean](./Sanri/SpecimenTestsChecks.lean) |
 | Ｄ０２６ 検体検査判断料の外来分 | ７区分、区分別月１回、Ｄ０００除外、D004-3を含む遺伝子関連判断料への振分け、管理加算Ⅰ、骨髄像・免疫電気泳動法診断加算 | [SpecimenJudgment.lean](./Sanri/SpecimenJudgment.lean) |
 | 第３節 生体検査料通則１・２ | 年齢別100％・70％・40％加算、対象区分・構成項目の除外、遠隔置換との接続 | [PhysiologicalExaminations.lean](./Sanri/PhysiologicalExaminations.lean) |
-| 呼吸循環機能検査等通則、Ｄ２００〜Ｄ２１４－２ | 各検査、呼吸判断料、月内90％、心カテーテル固有加算、時間・記録数・同日／一連の包括 | [Cardiorespiratory.lean](./Sanri/Cardiorespiratory.lean) |
+| 呼吸循環機能検査等通則、Ｄ２００〜Ｄ２１４－２ | 各検査、呼吸判断料、月内90％、心カテーテル固有加算、時間・記録数・同日／一連の包括 | [既存計算](./Sanri/Cardiorespiratory.lean)・[本文単価](./Sanri/CardiorespiratoryTariff.lean)・[外来の条項制約](./Sanri/CardiorespiratoryOutpatient.lean) |
 | 超音波検査等通則、Ｄ２１５〜Ｄ２３４ | 超音波・骨塩定量・監視検査等、加算、時間・回数別点数、月／年／部位／一連の制限と包括 | [UltrasoundMonitoring.lean](./Sanri/UltrasoundMonitoring.lean) |
 | 第４節通則、Ｄ４００〜Ｄ４１９－２ | 診断穿刺・採取の点数、手術・処置との制限、固定乳幼児加算、片側・臓器・日／一連の単位、各加算・包括 | [SpecimenCollection.lean](./Sanri/SpecimenCollection.lean) |
 | Ｄ５００・Ｄ６００ | 薬価の閾値と切上げ、材料価格÷10、検査通則との合算 | [ExaminationDrugsMaterials.lean](./Sanri/ExaminationDrugsMaterials.lean) |
@@ -158,6 +158,10 @@ D023の外来では適格性確認後の個別点数、D026では暦月履歴と
 - **端数**：指定のない丸めはしません。モジュールにより1/2・1/5・1/10・1/100点単位又は非負有理数を用います。Ｄ５００・Ｅ３００の薬剤切上げは明記された式どおりです。
 - **結果**：内訳・包括理由・未解決参照を区別します。`none` や０点の意味は各関数の定義に従います。包括対象外という結果だけでは、別算定可能とは判定しません。
 - **接続**：検査・画像診断・投薬等の通則へ渡す関数があります。既存入力と接続先に同じ費用を二重計上しないことを前提とします。検証済みなのは記述したモデルの性質であり、点数表全体の網羅性・法令との完全一致を証明したものではありません。
+
+### 生体検査料通則と呼吸循環機能検査等
+
+2026-10-22の外来について、第3節通則とD200〜D214-2の23区分を告示・通知に対応付けました。確認済みの一実施で全条件を満たす内訳の存在と一意性、従来の本体点数との一致を証明しています。年齢加算と再検減額が重なる場合は検査分を四捨五入します。診療行為マスターとの項番・種別別比較には差が残ります。[区分別の検証結果](./docs/validation-status.md#d200d214-2の条項と点数台帳)・[合成例](./Sanri/CaseStudies/Cardiorespiratory.lean)
 
 ### 計算上の選択と参照条件
 
