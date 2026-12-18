@@ -129,6 +129,7 @@ structure Context where
   monitoringDay : Nat := 1
   observedEcgCurve : Bool := false
   observedHeartRate : Bool := false
+  mechanicalVentilationElsewhereSameDay : Bool := false
   simultaneousMechanicalVentilation : Bool := false
   sameDayL008Anesthesia : Bool := false
   sameDayWalkingTest : Bool := false
@@ -174,7 +175,9 @@ def basePoints (c : Context) : Option Nat :=
   | .laborMonitoring => some (if c.durationMinutes ≤ 60 then 510 else if c.durationMinutes ≤ 90 then 700 else 890)
   | .nonStressTest => some 210
   | .cardiorespiratoryMonitoring | .neonatalMonitoring | .cardioscope | .cardiotachoscope =>
-    some (if c.durationMinutes ≤ 180 then 50 * hourlyUnits c.durationMinutes
+    some (if c.durationMinutes ≤ 180 then
+        let amount := 50 * hourlyUnits c.durationMinutes
+        if c.monitoringDay ≤ 7 then amount else min amount (if c.monitoringDay ≤ 14 then 130 else 50)
       else if c.monitoringDay ≤ 7 then 150 else if c.monitoringDay ≤ 14 then 130 else 50)
   | .compartmentPressure => some 620
   | .transcutaneousBloodGas | .continuousBloodGas =>
@@ -233,6 +236,7 @@ def inclusion (c : Context) : Option Inclusion :=
       ((decide (c.item = .continuousCerebralDoppler) && c.cerebralPrincipal == some .mapping) ||
        (decide (c.item = .mappingCerebralDoppler) && c.cerebralPrincipal == some .continuous))
     then some .principalCerebralDoppler
+  else if code c.item = 220 && c.mechanicalVentilationElsewhereSameDay then some .mechanicalVentilation
   else if c.simultaneousMechanicalVentilation &&
       (decide (code c.item = 220) || decide (c.item = .oxygenSaturation ∨ c.item = .noninvasiveContinuousBloodPressure))
     then some .mechanicalVentilation
@@ -281,14 +285,19 @@ structure Assessment where
   repeatRateTenths : Nat := 10
   deriving DecidableEq, Repr
 
-def Assessment.totalHundredths (a : Assessment) : Nat :=
+def Assessment.unroundedHundredths (a : Assessment) : Nat :=
   (a.baseHundredths + a.additionsHundredths + a.ageAdditionHundredths) * a.repeatRateTenths / 10
 
+def Assessment.totalHundredths (a : Assessment) : Nat :=
+  if a.repeatRateTenths = 9 && a.ageAdditionHundredths > 0 then
+    (a.unroundedHundredths + 50) / 100 * 100
+  else a.unroundedHundredths
+
 /-- 生体検査通則の年齢加算と接続。計算順序は呼吸循環機能モデルと共通。 -/
-def assess (c : Context) : Option Assessment := do
+def assessWithBase (c : Context) (scheduled : Option Nat) : Option Assessment := do
   if !eligible c || (c.bothCerebralDopplerPerformed && c.cerebralPrincipal.isNone) then none else
     let age ← PhysiologicalExaminations.ageGroup c.completedYears c.newborn
-    let base ← basePoints c
+    let base ← scheduled
     match inclusion c with
     | some reason => some { included := some reason }
     | none =>
@@ -300,6 +309,8 @@ def assess (c : Context) : Option Assessment := do
         additionsHundredths := 100 * extra
         ageAdditionHundredths := 10 * (base + extra) * rate
         repeatRateTenths := repeatRate c }
+
+def assess (c : Context) := assessWithBase c (basePoints c)
 
 /-- 同時実施と併算定の根拠を一覧から共有する。主たる脳動脈検査は呼出元が選ぶ。 -/
 def assessBatch (contexts : List Context) : Option (List Assessment) := do

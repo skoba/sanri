@@ -125,6 +125,18 @@ class NoticeInventoryTests(unittest.TestCase):
         self.assertFalse(matches_branch_amendments(paragraph, parent,
                                                   {**rules, f"{parent}/a": [baseline]}))
 
+    def test_section_three_and_respiratory_heading(self):
+        pages = ["第２章  合成章\n第３部  合成部\n第３節  合成節\n４  合成節通知\n"
+                 "［呼吸循環機能検査等に係る共通事項（合成）］\n（２）  架空段落\n"
+                 " ア  例外\n イ  方法\n   ｂ  合成枝"]
+        fee = {"rows": []}
+        notice = build_notice(pages, fee)
+        prefix = "notice/ch2-part3-section3"
+        rules = [{"id": prefix + path, "kind": "notification"} for path in (
+            "/general/4", "-subsection1/general/2/1/a", "-subsection1/general/2/2/b")]
+        check, _ = compare_clauses(fee, notice, rules, notice_pages=pages)
+        self.assertEqual(len(check["matched"]), 3)
+
     def test_scope_spans_and_unresolved_references(self):
         pages = [
             "第２章  架空章\n第 ３ 部  架空部\n＜通則＞\n１  合成通則\n"

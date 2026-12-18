@@ -65,6 +65,9 @@ import Sanri.CardiorespiratoryTariff
 import Sanri.CardiorespiratoryOutpatient
 import Sanri.CaseStudies.Cardiorespiratory
 import Sanri.UltrasoundMonitoring
+import Sanri.MonitoringOutpatient
+import Sanri.EegJudgment
+import Sanri.CaseStudies.Monitoring
 import Sanri.SpecimenCollection
 import Sanri.D400
 import Sanri.SimplePunctures

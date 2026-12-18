@@ -29,6 +29,22 @@ class FeeLedgerTests(unittest.TestCase):
         self.assertEqual(clause_paths({"id": "primary/Z001/note/2/i", "kind": "primaryText"}),
                          [("primary", "Z001", "note", "2", "i")])
 
+    def test_physiology_comparison_keys(self):
+        from tools.fee_ledger import primary_key
+        for division, numbers in [("D206", [(3, 1), (4, 2), (5, 3), (6, 4),
+                                             (7, 5), (8, 6), (9, 10)]),
+                                  ("D215", [(6, 1), (7, 2), (8, 7)]), ("D230", [(3, 1)]),
+                                  ("D207", [(3, 1)]), ("D210", [(3, 2)]), ("D211", [(0, 3)])]:
+            for raw, note in numbers:
+                row = {"区分": division, "項番": str(raw)}
+                self.assertEqual(primary_key(row, "note"), (division, note, "note"))
+                self.assertEqual(primary_key(row, "base"), (division, raw, "base"))
+        for division, raw, note in [("D208", 5, 0), ("D209", 3, 1), ("D238", 3, 3)]:
+            row = {"区分": division, "項番": str(raw), "省略漢字名称": "合成診断"}
+            self.assertEqual(primary_key(row, "base"), (division, raw, "base"))
+            row["省略漢字名称"] += "（遠隔）" if division == "D238" else "（他医）"
+            self.assertEqual(primary_key(row, "base"), (division, note, "note"))
+
     def test_point_groups(self):
         def lean(number, points, kind="base"):
             return {"division": "Z001", "number": number, "points": points, "kind": kind}

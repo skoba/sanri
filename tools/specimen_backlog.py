@@ -180,8 +180,10 @@ def compare_clauses(fee: dict, notice: dict, rules: list[dict],
         paragraphs = block["paragraphs"]
         if section is None and block["kind"] == "general_heading":
             prefix = "notice/ch2-part3/general"
-        elif section == 4 and block["kind"] == "division":
-            prefix = "notice/ch2-part3-section4/general"
+        elif section in (3, 4) and block["kind"] == "division":
+            prefix = f"notice/ch2-part3-section{section}/general"
+        elif section == 3 and block["kind"] == "respiratory_general":
+            prefix = "notice/ch2-part3-section3-subsection1/general"
         elif (section, subsection) == (1, 1) and block["kind"] == "general_heading":
             # 登録版の見出し位置。節・款と発出版の双方を固定する。
             category = {(329, 34): "emergency", (330, 15): "rapid"}.get(
@@ -197,20 +199,31 @@ def compare_clauses(fee: dict, notice: dict, rules: list[dict],
                 found[f"{prefix}/{number}"] += 1
                 parent = None
                 for child in paragraph["children"]:
-                    if isinstance(child["number"], int):
+                    if block["kind"] == "respiratory_general":
+                        # 既存の共通(2)のIDではアは1/a、イ下の欧字枝は2/a〜e。
+                        if child["number"] == "ア":
+                            found[f"{prefix}/{number}/1/a"] += 1
+                            continue
+                        if child["number"] != "イ":
+                            continue
+                        child_path = f"{prefix}/{number}/2"
+                    elif isinstance(child["number"], int):
                         parent = f"{prefix}/{number}/{child['number']}"
                         found[parent] += 1
+                        continue
                     elif parent and "id_suffix" in child:
                         child_path = f"{parent}/{child['id_suffix']}"
                         found[child_path] += 1
-                        if notice_pages is not None:
-                            start, end = child["start"], child["end"]
-                            for page in range(start["page"], end["page"] + 1):
-                                for line, raw in enumerate(notice_pages[page - 1].splitlines(), 1):
-                                    if (start["page"], start["line"]) < (page, line) <= (end["page"], end["line"]):
-                                        marker = re.match(r"([a-z])\s+", normalized(raw.lstrip()))
-                                        if marker:
-                                            found[f"{child_path}/{marker[1]}"] += 1
+                    else:
+                        continue
+                    if notice_pages is not None:
+                        start, end = child["start"], child["end"]
+                        for page in range(start["page"], end["page"] + 1):
+                            for line, raw in enumerate(notice_pages[page - 1].splitlines(), 1):
+                                if (start["page"], start["line"]) < (page, line) <= (end["page"], end["line"]):
+                                    marker = re.match(r"([a-z])\s+", normalized(raw.lstrip()))
+                                    if marker:
+                                        found[f"{child_path}/{marker[1]}"] += 1
 
     check = {"checked": len(expected), "matched": sorted(key for key in expected if found[key] == 1),
              "missing": sorted(key for key in expected if not found[key]),

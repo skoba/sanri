@@ -118,6 +118,30 @@ private unsafe def respiratoryRows : MetaM (List Json) := do
   return base ++ catheter ++ ages ++ additions.map fun (d, n, c) =>
     pointRow d (reprStr c.item) "note" n 0 ((assess c).map (·.otherAdditionsHundredths / 100))
 
+open UltrasoundMonitoring in
+private unsafe def monitoringRows : MetaM (List Json) := do
+  let base ← (← constructors ``Outpatient.Tariff).mapM fun ctor => do
+    let t ← evalExpr Outpatient.Tariff (mkConst ``Outpatient.Tariff) (mkConst ctor)
+    let r := t.rate
+    return pointRow r.division ctor.getString! "base" r.number r.branch (some r.points)
+  -- 項内注は親項番を使用。D215の一般注2と項3ニ注2は別のキー。
+  let extras : List (String × Nat × UltrasoundMonitoring.Context) :=
+    [("D215", 1, { item := .tomographyOther, contrastUsed := true }),
+     ("D215", 2, { item := .tomographyOther, pulsedDopplerPerformed := true }),
+     ("D215", 3, { item := .fetalEcho, fetalEchoDiagnosisPerformed := true }),
+     ("D215", 7, { item := .continuousCerebralDoppler, hitsMesDetected := true }),
+     ("D216", 0, { item := .thermography, thermographyLoadPerformed := true }),
+     ("D217", 1, { item := .dexaLumbar, dexaFemurSameDay := true }),
+     ("D217", 2, { item := .remsLumbar, remsFemurSameDay := true }),
+     ("D230", 1, { item := .pulmonaryArteryPressure, balloonPulmonaryCatheterInserted := true,
+                       catheterInsertionStartDay := true })]
+  let judgments : List (EegJudgment.Choice × Nat) := [(.first, 1), (.second, 2), (.remoteFirst, 3)]
+  let eeg := judgments.map fun (choice, n) =>
+    pointRow "D238" (toString n) (if n == 3 then "note" else "base") n 0
+      (some (EegJudgment.points choice))
+  return base ++ eeg ++ extras.map fun (d, n, c) =>
+    pointRow d (reprStr c.item) "note" n 0 (some (additions c))
+
 private unsafe def points : MetaM (List Json) := do
   let blood ← (← constructors ``BloodMorphology.Item).mapM fun ctor => do
     let item := mkConst ctor
@@ -385,7 +409,7 @@ private unsafe def points : MetaM (List Json) := do
       ("D419", 4, .anteriorChamberFluid), ("D419", 5, .adrenalVenousSampling)]
   let collectionNotes := collectionInfants.map fun (code, noteNumber, item) =>
     pointRow code "infant" "note" noteNumber 0 (some (SpecimenCollection.infantPoints item 0))
-  return (← respiratoryRows) ++ [generalUrine] ++ generalAdditions ++ remote ++ specialUrine ++ [stripRatio] ++ sediment ++ fecal ++ blood.flatten ++ chemistry.reverse ++ puncture ++ [cxcl10, methylation] ++
+  return (← respiratoryRows) ++ (← monitoringRows) ++ [generalUrine] ++ generalAdditions ++ remote ++ specialUrine ++ [stripRatio] ++ sediment ++ fecal ++ blood.flatten ++ chemistry.reverse ++ puncture ++ [cxcl10, methylation] ++
     tumor ++ tumorNotes ++ coagulation ++ coagulationNotes ++ [leukemia] ++ bcrAbl ++
     genetic ++ geneticBundle ++ chromosome ++ [banding] ++ gene ++
     [ccr4, fusion, egfr, egfrReduction] ++ residualDisease ++ oncology ++ [nudt15, apoe] ++

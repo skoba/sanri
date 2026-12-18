@@ -74,6 +74,29 @@ def clause_coverage(index: dict, rules: list[dict]) -> dict:
     }
 
 
+# 登録全件版・基準日有効行で確認した加算の項番から本文の注番号へ。
+_NOTE_NUMBERS = {
+    "D206": {3: 1, 4: 2, 5: 3, 6: 4, 7: 5, 8: 6, 9: 10},
+    "D215": {6: 1, 7: 2, 8: 7}, "D230": {3: 1},
+    "D207": {3: 1}, "D210": {3: 2}, "D211": {0: 3},
+}
+
+
+def primary_key(row: dict, kind: str) -> tuple[str, int, str]:
+    """原行を保持し、点数に依存せず比較先だけを決める。"""
+    division, number = row["区分"], int(row["項番"])
+    if kind == "note":
+        number = _NOTE_NUMBERS.get(division, {}).get(number, number)
+    elif (division, number) == ("D238", 3) and "遠隔" in row["省略漢字名称"]:
+        return division, 3, "note"
+    elif (division, number) in {("D208", 5), ("D209", 3)}:
+        # D208の同じ本体項番には通常の検査もある。
+        name = row["省略漢字名称"]
+        if "診断" in name and "他医" in name:
+            return division, 0 if division == "D208" else 1, "note"
+    return division, number, kind
+
+
 def compare_points(points: list[dict], master: list[dict]) -> dict:
     """比較単位は区分・項番・種別内の点数集合。コードや枝・検査種類の同一性は別途確認する。"""
     divisions = {row["division"] for row in points}
@@ -102,7 +125,7 @@ def compare_points(points: list[dict], master: list[dict]) -> dict:
         else:
             separate["master_other"].append(row)
             continue
-        master_groups[row["区分"], int(row["項番"]), kind].append(row)
+        master_groups[primary_key(row, kind)].append(row)
 
     rows = []
     counts = defaultdict(Counter)
