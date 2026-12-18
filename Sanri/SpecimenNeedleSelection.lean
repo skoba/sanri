@@ -1,3 +1,4 @@
+import Sanri.ExaminationDrugsMaterials
 import Sanri.SpecimenCollection
 import Sanri.History
 import Sanri.Logic
@@ -195,5 +196,13 @@ theorem determines (c : Context) (valid : Eligible c) : DeterminesAt rules c := 
   refine ⟨⟨p, (satisfies_iff c p valid).2 hp⟩, ?_⟩
   intro a b ha hb
   exact Option.some.inj (((satisfies_iff c a valid).1 ha).symm.trans ((satisfies_iff c b valid).1 hb))
+
+end Sanri.MedicalFee.SpecimenNeedleSelection
+
+namespace Sanri.MedicalFee.SpecimenNeedleSelection
+
+def RelatedFees.withIsotopePrice (r : RelatedFees) (price : Option ExaminationDrugsMaterials.Amount) :
+    RelatedFees :=
+  { r with isotopeDrug := price.map ExaminationDrugsMaterials.drugPoints }
 
 end Sanri.MedicalFee.SpecimenNeedleSelection

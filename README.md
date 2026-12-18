@@ -64,6 +64,8 @@ PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests
 
 ### 第３部 検査
 
+[第3部（検査）全体の到達点と残件](docs/validation-status.md#第3部検査全体の到達点と残件)に、2026-10-22外来の区分別集計と未確認の条件をまとめました。
+
 | 範囲 | 主な内容 | 実装 |
 | --- | --- | --- |
 | 第３部通則１〜７、第１節通則、第１款通則１〜３ | 実施料・判断料・採取・薬剤・材料の合算、近似検査、対称器官、委託、遠隔検査実施料、緊急・迅速加算 | [Examinations.lean](./Sanri/Examinations.lean) |
@@ -77,7 +79,7 @@ PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests
 | 呼吸循環機能検査等通則、Ｄ２００〜Ｄ２１４－２ | 各検査、呼吸判断料、月内90％、心カテーテル固有加算、時間・記録数・同日／一連の包括 | [既存計算](./Sanri/Cardiorespiratory.lean)・[本文単価](./Sanri/CardiorespiratoryTariff.lean)・[外来の条項制約](./Sanri/CardiorespiratoryOutpatient.lean) |
 | 超音波検査等通則、Ｄ２１５〜Ｄ２３４ | 超音波・骨塩定量・監視検査等、加算、時間・回数別点数、月／年／部位／一連の制限と包括 | [UltrasoundMonitoring.lean](./Sanri/UltrasoundMonitoring.lean) |
 | 第４節通則、Ｄ４００〜Ｄ４１９－２ | 診断穿刺・採取の点数、手術・処置との制限、固定乳幼児加算、片側・臓器・日／一連の単位、各加算・包括 | [SpecimenCollection.lean](./Sanri/SpecimenCollection.lean) |
-| Ｄ５００・Ｄ６００ | 薬価の閾値と切上げ、材料価格÷10、検査通則との合算 | [ExaminationDrugsMaterials.lean](./Sanri/ExaminationDrugsMaterials.lean) |
+| Ｄ５００・Ｄ６００ | 確認済み単位価格からの不算定・切上げ・材料価格÷10、条項別の存在と一意性、旧計算との一致 | [ExaminationDrugsMaterials.lean](./Sanri/ExaminationDrugsMaterials.lean) |
 
 検体検査の項目表には次を収載しています。
 

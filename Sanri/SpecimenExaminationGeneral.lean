@@ -1,3 +1,4 @@
+import Sanri.ExaminationDrugsMaterials
 import Sanri.SpecimenOutpatientDay
 
 namespace Sanri.MedicalFee.SpecimenExaminationGeneral
@@ -440,5 +441,35 @@ def definition17 : Rule MeasurementFacts Measurement :=
     | .qualitative => c.presence = true
     | .semiquantitative => c.classifiedByRelativeLevel = true
     | .quantitative => c.preciseByComparisonToStandard = true⟩
+
+end Sanri.MedicalFee.SpecimenExaminationGeneral
+
+namespace Sanri.MedicalFee.SpecimenExaminationGeneral
+open Sanri.Logic ExaminationDrugsMaterials
+
+/-- 通則7の手技料を別算定しない場合。 -/
+def anesthesiaDrug (p : Option Amount) : Anesthesia :=
+  ⟨true, false, none, p.map drugPoints⟩
+
+theorem anesthesiaDrug_iff (p : Option Amount) (n : Nat) :
+    anesthesia.holds (anesthesiaDrug p) (0, n) ↔ p.map drugPoints = some n := by
+  simp [anesthesia, anesthesiaDrug]
+
+/-- 通則1の別建て部分。通常薬剤・指定材料を各一単位使用した場合。 -/
+def separatePrices : Rule (Option Amount × Option Amount) (Examinations.Drugs × Points) :=
+  ⟨"notice/ch2-part3/general/1", notice "PDF325頁 第3部通則1 別算定",
+    fun c r => Satisfies drugRules c.1 r.1 ∧ Satisfies materialRules c.2 r.2⟩
+
+theorem separatePrices_iff (p q : Amount) (r : Examinations.Drugs × Points) :
+    separatePrices.holds (some p, some q) r ↔ r = (charge p, materialPoints q) := by
+  cases r
+  simp [separatePrices, drug_iff, material_iff]
+
+def Charges.withDrugPrice (c : Charges) (p : Amount) : Charges :=
+  { c with drugs := charge p }
+
+theorem subtotal_iff (c : Charges) (p : Amount) (r : Components) :
+    drugAddition.holds (c.withDrugPrice p) r ↔ r.withDrug = c.ordinary + drugPoints p := by
+  simp [drugAddition, Charges.withDrugPrice, legacyDrug]
 
 end Sanri.MedicalFee.SpecimenExaminationGeneral
