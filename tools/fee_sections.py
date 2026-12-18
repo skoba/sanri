@@ -58,7 +58,7 @@ def _trim_heading_prelude(lines: list[SourceLine]) -> None:
     # A grouped test caption can immediately precede the next code (e.g. D007/D008).
     # Other parenthesised expressions may qualify a fee in this section. Do not guess
     # where an unfamiliar caption begins, or drop an amount or condition as a caption.
-    if re.fullmatch(r"\([\w・、 ]*検査(?:等|\([IVX]+\))?\)", label):
+    if label == "(負荷試験等)" or re.fullmatch(r"\([\w・、 ]*検査(?:等|\([IVX]+\))?\)", label):
         del lines[index:]
     elif label.startswith("(") and label.endswith(")"):
         raise ValueError(f"{lines[index].page}頁の末尾の括弧行は区分との境界を確認してください")

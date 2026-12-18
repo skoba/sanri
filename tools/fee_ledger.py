@@ -79,6 +79,7 @@ _NOTE_NUMBERS = {
     "D206": {3: 1, 4: 2, 5: 3, 6: 4, 7: 5, 8: 6, 9: 10},
     "D215": {6: 1, 7: 2, 8: 7}, "D230": {3: 1}, "D235": {0: 1}, "D250": {7: 0},
     "D256": {4: 2}, "D261": {4: 0}, "D264": {1: 0},
+    "D310": {5: 2}, "D325": {0: 1},
     "D207": {3: 1}, "D210": {3: 2}, "D211": {0: 3},
 }
 
@@ -86,7 +87,17 @@ _NOTE_NUMBERS = {
 def primary_key(row: dict, kind: str) -> tuple[str, int, str]:
     """原行を保持し、点数に依存せず比較先だけを決める。"""
     division, number = row["区分"], int(row["項番"])
+    if (division, number) == ("D295", 0):
+        if kind == "base" and "内視鏡写真診断" in row["省略漢字名称"] and "他医" in row["省略漢字名称"]:
+            return division, 3, "scopeGeneral"
+        if kind == "note" and "超音波内視鏡" in row["省略漢字名称"]:
+            return division, 1, "scopeGeneral"
     if kind == "note":
+        if number == 0 and division in {"D306", "D308"}:
+            labels = {"D306": {"粘膜点墨": 1, "狭帯域光": 2}, "D308": {"造影法": 1, "膵管鏡": 3}}
+            for label, note in labels[division].items():
+                if label in row["省略漢字名称"]:
+                    return division, note, kind
         number = _NOTE_NUMBERS.get(division, {}).get(number, number)
     elif (division, number) == ("D241", 0):
         group = row["検査等実施判断グループ区分"]
@@ -105,6 +116,14 @@ def primary_key(row: dict, kind: str) -> tuple[str, int, str]:
         if "診断" in name and "他医" in name:
             return division, 0 if division == "D208" else 1, "note"
     return division, number, kind
+
+
+# 同じ加算の別区分収載を参照する。元の区分での非収載は集計から消さない。
+_SCOPE_SHARED = {
+    ("D308", 2): ("D306", 1), ("D310", 3): ("D306", 1), ("D312", 0): ("D306", 1),
+    ("D313", 1): ("D306", 1), ("D308", 4): ("D306", 2), ("D313", 2): ("D306", 2),
+    ("D317", 0): ("D306", 2), ("D317-2", 0): ("D306", 2), ("D313", 4): ("D310", 2),
+}
 
 
 def compare_points(points: list[dict], master: list[dict]) -> dict:
@@ -161,6 +180,16 @@ def compare_points(points: list[dict], master: list[dict]) -> dict:
             "master_only_points": [format(price.normalize(), "f") for price in sorted(right - left)],
             "lean": lean_rows, "master": master_rows,
         })
+    for row in rows:
+        source = _SCOPE_SHARED.get((row["division"], row["number"]))
+        if row["kind"] == "note" and row["status"] == "lean_only" and source:
+            candidates = master_groups.get((*source, "note"), [])
+            prices = {Decimal(r["新又は現点数"]) for r in candidates}
+            row["shared_reference"] = {
+                "division": source[0], "number": source[1],
+                "matched": bool(prices) and all(r["points"] is not None for r in row["lean"])
+                and prices == {Decimal(p) for p in row["lean_only_points"]},
+            }
     return {"counts": {kind: dict(stat) for kind, stat in counts.items()},
             "separate_counts": {kind: len(group) for kind, group in separate.items()},
             "comparisons": rows, "separate": dict(separate)}

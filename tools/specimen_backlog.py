@@ -182,6 +182,8 @@ def compare_clauses(fee: dict, notice: dict, rules: list[dict],
             prefix = "notice/ch2-part3/general"
         elif section in (3, 4) and block["kind"] == "division":
             prefix = f"notice/ch2-part3-section{section}/general"
+        elif section == 3 and block["kind"] == "endoscopy_general":
+            prefix = "notice/ch2-part3-section3-subsection12/general"
         elif section == 3 and block["kind"] == "ophthalmology_general":
             for paragraph in paragraphs:
                 if paragraph["number"] is None:
@@ -237,6 +239,22 @@ def compare_clauses(fee: dict, notice: dict, rules: list[dict],
     rows = []
     replacement_matches = set()
     amendment_matches = set()
+    # 第3節は検体検査の残件表に入れず、登録版にない新設段落の出典だけ照合する。
+    if revisions is not None and notice_pages is not None:
+        for (chapter, code), blocks in by_code.items():
+            if chapter != 2 or len(blocks) != 1 or (blocks[0]["part"], blocks[0]["section"]) != (3, 3):
+                continue
+            changes = revisions_for(code, revisions)["amendments"]
+            records, unresolved = apply_amendments(blocks[0]["paragraphs"], changes)
+            if unresolved:
+                continue
+            for paragraph in records:
+                if paragraph["status"] != "added":
+                    continue
+                identifier = f"notice/{code}/paragraph/{paragraph['number']}"
+                paragraph["effective_records"] = effective_paragraph_records(paragraph, notice_pages)
+                if matches_replacement(paragraph, rules_by_path.get(identifier, [])):
+                    replacement_matches.add(identifier)
     for heading in fee["rows"]:
         chapter, code = heading["chapter"], heading["code"]
         if (heading["status"] != "listed" or chapter != 2 or heading["part"] != 3

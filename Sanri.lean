@@ -126,3 +126,10 @@ import Sanri.CaseStudies.SpecimenPairwiseTables
 import Sanri.CaseStudies.Pf4Tables
 import Sanri.CaseStudies.FilingClarification
 import Sanri.CaseStudies.OutpatientBloodTests
+import Sanri.ExamChecks
+import Sanri.ClinicalTariff
+import Sanri.ClinicalOutpatient
+import Sanri.CaseStudies.Clinical
+import Sanri.EndoscopyTariff
+import Sanri.EndoscopyOutpatient
+import Sanri.CaseStudies.Endoscopy

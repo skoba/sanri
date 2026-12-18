@@ -4,6 +4,10 @@ from tools.fee_sections import SourceLine, select_section
 
 
 class FeeSectionTests(unittest.TestCase):
+    def test_load_group_boundary(self):
+        section = select_section(["Z123  合成例\n （負荷試験等）\nZ124  次例"], "Z123")
+        self.assertEqual(len(section.lines), 1)
+
     def test_exact_code_across_pages_with_source_positions(self):
         pages = ["Ｚ１２３  親\n区分番号Ｚ１２３－２に掲げる例。\n\nＺ１２３－２  合成例",
                  "    前頁の続き。\n    区分番号Ｚ１２４の例。\nＺ１２３－２０  別枝"]

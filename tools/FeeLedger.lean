@@ -167,6 +167,26 @@ private unsafe def entRows : MetaM (List Json) := do
     pointRow "D250" "vector" "note" 0 0 (some Ent.vectorPoints),
     pointRow "D250" "load" "note" 0 0 (some Ent.loadPoints)]
 
+private unsafe def clinicalRows : MetaM (List Json) := do
+  let clinical ← (← constructors ``Clinical.Tariff).mapM fun ctor => do
+    let t ← evalExpr Clinical.Tariff (mkConst ``Clinical.Tariff) (mkConst ctor)
+    let r := t.rate
+    return pointRow r.division ctor.getString! "base" r.number r.branch (some r.points)
+  let scopes ← (← constructors ``Endoscopy.Tariff).mapM fun ctor => do
+    let t ← evalExpr Endoscopy.Tariff (mkConst ``Endoscopy.Tariff) (mkConst ctor)
+    let r := t.rate
+    return pointRow r.division ctor.getString! "base" r.number r.branch (some r.points)
+  let extras : List (String × Nat × Endoscopy.Extra) := [
+    ("D296-3",0,.emergency), ("D302",0,.lavage), ("D306",1,.ink), ("D306",2,.narrow),
+    ("D308",1,.contrast), ("D308",2,.ink), ("D308",3,.duct), ("D308",4,.narrow),
+    ("D310",2,.placement), ("D310",3,.ink), ("D312",0,.ink), ("D313",1,.ink),
+    ("D313",2,.narrow), ("D313",3,.balloon), ("D313",4,.placement),
+    ("D317",0,.narrow), ("D317-2",0,.narrow), ("D325",1,.newborn), ("D325",1,.infant)]
+  return clinical ++ scopes ++ [
+    pointRow "D295" "ultrasound" "scopeGeneral" 1 0 (some Endoscopy.ultrasound),
+    pointRow "D295" "outside" "scopeGeneral" 3 0 (some Endoscopy.outside)] ++
+    extras.map fun (d,i,e) => pointRow d (reprStr e) "note" i 0 (some e.points)
+
 private unsafe def eyeRows : MetaM (List Json) := do
   let exams ← (← constructors ``Eye.Tariff).mapM fun ctor => do
     let t ← evalExpr Eye.Tariff (mkConst ``Eye.Tariff) (mkConst ctor)
@@ -445,7 +465,7 @@ private unsafe def points : MetaM (List Json) := do
       ("D419", 4, .anteriorChamberFluid), ("D419", 5, .adrenalVenousSampling)]
   let collectionNotes := collectionInfants.map fun (code, noteNumber, item) =>
     pointRow code "infant" "note" noteNumber 0 (some (SpecimenCollection.infantPoints item 0))
-  return (← respiratoryRows) ++ (← monitoringRows) ++ (← nerveRows) ++ (← entRows) ++ (← eyeRows) ++ [generalUrine] ++ generalAdditions ++ remote ++ specialUrine ++ [stripRatio] ++ sediment ++ fecal ++ blood.flatten ++ chemistry.reverse ++ puncture ++ [cxcl10, methylation] ++
+  return (← respiratoryRows) ++ (← monitoringRows) ++ (← nerveRows) ++ (← entRows) ++ (← eyeRows) ++ (← clinicalRows) ++ [generalUrine] ++ generalAdditions ++ remote ++ specialUrine ++ [stripRatio] ++ sediment ++ fecal ++ blood.flatten ++ chemistry.reverse ++ puncture ++ [cxcl10, methylation] ++
     tumor ++ tumorNotes ++ coagulation ++ coagulationNotes ++ [leukemia] ++ bcrAbl ++
     genetic ++ geneticBundle ++ chromosome ++ [banding] ++ gene ++
     [ccr4, fusion, egfr, egfrReduction] ++ residualDisease ++ oncology ++ [nudt15, apoe] ++

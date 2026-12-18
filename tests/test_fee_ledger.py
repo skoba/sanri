@@ -55,6 +55,27 @@ class FeeLedgerTests(unittest.TestCase):
             row["省略漢字名称"] += "（遠隔）" if division == "D238" else "（他医）"
             self.assertEqual(primary_key(row, "base"), (division, note, "note"))
 
+    def test_scope_notes_keep_original_divisions(self):
+        from tools.fee_ledger import primary_key
+        for d, label, kind, n, result in [
+            ("D295", "他医の内視鏡写真診断", "base", 3, "scopeGeneral"),
+            ("D295", "超音波内視鏡", "note", 1, "scopeGeneral"),
+            ("D306", "狭帯域光", "note", 2, "note"), ("D308", "膵管鏡", "note", 3, "note"),
+            ("D308", "造影法", "note", 1, "note"), ("D306", "未知", "note", 0, "note"),
+        ]:
+            row = {"区分": d, "項番": "0", "省略漢字名称": "架空" + label}
+            self.assertEqual(primary_key(row, kind), (d, n, result))
+        lean = {"division": "D312", "kind": "note", "number": 0, "points": 123}
+        master = {"区分": "D306", "項番": "0", "省略漢字名称": "架空粘膜点墨",
+                  "告示等識別区分1": "7", "点数識別": "3", "準用元区分": "",
+                  "基準日に使用可能": "1", "新又は現点数": "123.00"}
+        for p in (123, 124, None):
+            report = compare_points([{**lean, "points": p}, {**lean, "division": "D306", "number": 1}],
+                                    [master])
+            target = report["comparisons"][-1]
+            self.assertEqual(target["status"], "lean_only")
+            self.assertEqual(target["shared_reference"]["matched"], p == 123)
+
     def test_point_groups(self):
         def lean(number, points, kind="base"):
             return {"division": "Z001", "number": number, "points": points, "kind": kind}

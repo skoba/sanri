@@ -125,6 +125,26 @@ class NoticeInventoryTests(unittest.TestCase):
         self.assertFalse(matches_branch_amendments(paragraph, parent,
                                                   {**rules, f"{parent}/a": [baseline]}))
 
+    def test_endoscopy_heading_and_effective_addition(self):
+        pages = ["第２章  合成章\n第３部  合成部\n第３節  合成節\nＤ２９０  架空検査\n"
+                 " (１)  架空段落\n［内視鏡検査に係る共通事項（合成）］\n (１)  共通説明"]
+        notice = build_notice(pages, {"rows": []})
+        self.assertEqual(notice["blocks"][-1]["end"]["line"], 5)
+        url = "https://example.test/change.pdf"
+        rule = {"id": "notice/D290/paragraph/2", "kind": "notification", "url": url,
+                "edition": "2026-07-01適用", "verification": "checkedAgainstSource"}
+        common = {"id": "notice/ch2-part3-section3-subsection12/general/1", "kind": "notification"}
+        change = {"code": "D290", "target_attachment": 1, "applies_on_as_of": True,
+                  "effective_from": "2026-07-01", "issued_on": "2026-06-01", "directive": 1,
+                  "incorporation": "absent", "anchor": "(1)", "operation": "add", "paragraph": 2,
+                  "evidence": "合成", "document": "change.pdf", "records": [{"text": "合成"}]}
+        revisions = {"as_of": "2026-10-22", "corrections": [], "amendments": [
+            {"superseded": False, "source": {"url": url}, "changes": [change]}]}
+        for source in (url, "other"):
+            result, _ = compare_clauses({"rows": []}, notice, [common, {**rule, "url": source}],
+                                        revisions, pages)
+            self.assertEqual(result["missing"], [] if source == url else [rule["id"]])
+
     def test_eye_heading_ends_previous_notice(self):
         pages = ["第２章  合成章\n第３部  合成部\n第３節  合成節\nＤ２５４  架空検査\n"
                  " (１)  架空段落\n［眼科学的検査に係る共通事項（合成）］\n共通説明"]
