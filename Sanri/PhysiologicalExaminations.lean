@@ -68,6 +68,11 @@ def additionRate (age : AgeGroup) (code : Nat) (component : Component) : Nat :=
   | .threeToUnderSix => if preschoolCode code && !commonExclusion component then 4 else 0
   | .sixOrOlder => 0
 
+/-- D244〜D282-3では通則2の対象区分がない。枝を除いた番号によらず同率。 -/
+theorem ordinaryRate244To282 (age : AgeGroup) {code : Nat} (lo : 244 ≤ code) (hi : code ≤ 282) :
+    additionRate age code .ordinary = additionRate age 244 .ordinary := by
+  cases age <;> simp [additionRate, preschoolCode, commonExclusion] <;> omega
+
 structure Points where
   tenths : Nat
   deriving DecidableEq, Repr

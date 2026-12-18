@@ -88,6 +88,9 @@ def build_notice(pages: list[str], fee_index: dict) -> dict:
         elif ((scope["chapter"], scope["part"], scope["section"]) == (2, 3, 3)
               and label.startswith("[呼吸循環機能検査等に係る共通事項") and label.endswith("]")):
             open_block("respiratory_general", position)
+        elif ((scope["chapter"], scope["part"], scope["section"]) == (2, 3, 3)
+              and label.startswith("[眼科学的検査に係る共通事項") and label.endswith("]")):
+            open_block("ophthalmology_general", position)
         elif label == "<通則>" or (block is not None and "codes" not in block
                                   and (paragraph is None or scope["subsection"] == 1 and scope["part"] == 3) and indent <= 3 and PARAGRAPH.match(next_label)
                                   and len(label) <= 32 and re.fullmatch(r"[\w（）()・、 ]+", label)

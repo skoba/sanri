@@ -102,6 +102,7 @@ class Record:
     facility_codes: tuple[int, ...]
     age_additions: tuple[tuple[str, str, int], ...]
     addition_key: tuple[int, str]
+    step: tuple[int, int, int, int, str, int]
 
     @property
     def points(self) -> Fraction:
@@ -166,6 +167,9 @@ def parse_row(row: list[str]) -> Record:
         facility_codes=tuple(int(cell(i, r"[0-9]{1,4}")) for i in range(72, 82)),
         age_additions=tuple((cell(i, r"[0-9]{2}|AA|B[36FK]"), cell(i + 1, r"[0-9]{2}|AA|AE|B[36FK]|MG"),
                              int(cell(i + 2, r"0|1[0-9]{8}"))) for i in range(100, 112, 3)),
+        step=(int(cell(30, r"[01]")), int(cell(31, r"[0-9]{1,8}")),
+              int(cell(32, r"[0-9]{1,8}")), int(cell(33, r"[0-9]{1,8}")),
+              cell(34, r"0|[0-9]{1,7}\.[0-9]{2}"), int(cell(35, r"[012]"))),
         addition_key=(int(cell(38, r"[0-9]{1,4}")), cell(39, r"[A-Z0-9]")),
     )
 

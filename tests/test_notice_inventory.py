@@ -125,6 +125,17 @@ class NoticeInventoryTests(unittest.TestCase):
         self.assertFalse(matches_branch_amendments(paragraph, parent,
                                                   {**rules, f"{parent}/a": [baseline]}))
 
+    def test_eye_heading_ends_previous_notice(self):
+        pages = ["第２章  合成章\n第３部  合成部\n第３節  合成節\nＤ２５４  架空検査\n"
+                 " (１)  架空段落\n［眼科学的検査に係る共通事項（合成）］\n共通説明"]
+        notice = build_notice(pages, {"rows": []})
+        self.assertEqual(notice["blocks"][-1]["end"]["line"], 5)
+        self.assertEqual(notice["general"][-1]["kind"], "ophthalmology_general")
+        rule = {"id": "notice/ch2-part3-section3-subsection7/general/unnumbered",
+                "kind": "notification"}
+        check, _ = compare_clauses({"rows": []}, notice, [rule], notice_pages=pages)
+        self.assertEqual(len(check["matched"]), 1)
+
     def test_section_three_and_respiratory_heading(self):
         pages = ["第２章  合成章\n第３部  合成部\n第３節  合成節\n４  合成節通知\n"
                  "［呼吸循環機能検査等に係る共通事項（合成）］\n（２）  架空段落\n"

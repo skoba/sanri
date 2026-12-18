@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 
 from .draft_fee import DOCUMENT, EDITION, LOCAL, SHA256
 from .fee_coverage import clause_paths, coverage_for, source_modules
-from .procedure_master import ARCHIVE_SHA256, INDEX_COLUMNS
+from .procedure_master import ARCHIVE_SHA256, INDEX_COLUMNS, Record, load_registered
 
 ROOT = Path(__file__).resolve().parents[1]
 INVENTORY = LOCAL / "inventory"
@@ -77,7 +77,8 @@ def clause_coverage(index: dict, rules: list[dict]) -> dict:
 # 登録全件版・基準日有効行で確認した加算の項番から本文の注番号へ。
 _NOTE_NUMBERS = {
     "D206": {3: 1, 4: 2, 5: 3, 6: 4, 7: 5, 8: 6, 9: 10},
-    "D215": {6: 1, 7: 2, 8: 7}, "D230": {3: 1},
+    "D215": {6: 1, 7: 2, 8: 7}, "D230": {3: 1}, "D235": {0: 1}, "D250": {7: 0},
+    "D256": {4: 2}, "D261": {4: 0}, "D264": {1: 0},
     "D207": {3: 1}, "D210": {3: 2}, "D211": {0: 3},
 }
 
@@ -87,6 +88,15 @@ def primary_key(row: dict, kind: str) -> tuple[str, int, str]:
     division, number = row["区分"], int(row["項番"])
     if kind == "note":
         number = _NOTE_NUMBERS.get(division, {}).get(number, number)
+    elif (division, number) == ("D241", 0):
+        group = row["検査等実施判断グループ区分"]
+        name = row["省略漢字名称"]
+        if group == "14" and "筋電図検査" in name:
+            return division, 1, kind
+        if group == "18" and "その他" in name:
+            return division, 2, kind
+    elif (division, number) == ("D235", 0) and "他医描写" in row["省略漢字名称"]:
+        return division, 2, "note"
     elif (division, number) == ("D238", 3) and "遠隔" in row["省略漢字名称"]:
         return division, 3, "note"
     elif (division, number) in {("D208", 5), ("D209", 3)}:
@@ -156,6 +166,17 @@ def compare_points(points: list[dict], master: list[dict]) -> dict:
             "comparisons": rows, "separate": dict(separate)}
 
 
+def nerve_step(points: list[dict], records: list[Record], day: date) -> dict:
+    """D239注1の増分単価。独立の加算行を合成せず、本体項2のきざみ欄を別に比較。"""
+    expected = {Decimal(r["points"]) for r in points
+                if (r["division"], r["kind"], r["number"]) == ("D239", "note", 1)}
+    steps = [r.step for r in records if r.division == "D239" and r.item == 2 and r.usable_on(day)]
+    supported = all((flag, lower, upper, interval, handling) == (1, 1, 8, 1, 1)
+                    for flag, lower, upper, interval, _, handling in steps)
+    return {"steps": steps, "matched": bool(expected) and supported and
+            expected == {Decimal(step[4]) for step in steps}}
+
+
 def read_index(name: str) -> dict:
     return json.loads((INVENTORY / name).read_text(encoding="utf-8"))
 
@@ -183,6 +204,7 @@ def main() -> None:
     lean = load_lean()
     clauses = clause_coverage(index, lean["rules"])
     prices = compare_points(lean["points"], master)
+    prices["nerve_step"] = nerve_step(lean["points"], load_registered(), date.fromisoformat(master_source["as_of"]))
     report = {"fee_source": source, "master_source": master_source["source"],
               "as_of": master_source["as_of"], "clauses": clauses, "points": prices}
     path = INVENTORY / "clause-ledger.json"

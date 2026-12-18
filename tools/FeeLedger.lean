@@ -139,8 +139,44 @@ private unsafe def monitoringRows : MetaM (List Json) := do
   let eeg := judgments.map fun (choice, n) =>
     pointRow "D238" (toString n) (if n == 3 then "note" else "base") n 0
       (some (EegJudgment.points choice))
-  return base ++ eeg ++ extras.map fun (d, n, c) =>
+  let recordings ← (← constructors ``Eeg.Tariff).mapM fun ctor => do
+    let t ← evalExpr Eeg.Tariff (mkConst ``Eeg.Tariff) (mkConst ctor)
+    let r := t.rate
+    return pointRow r.division ctor.getString! (if t == .outside then "note" else "base")
+      r.number r.branch (some r.points)
+  let activation := pointRow "D235" "activation" "note" 1 0 (some Eeg.activationPoints)
+  return base ++ recordings ++ [activation] ++ eeg ++ extras.map fun (d, n, c) =>
     pointRow d (reprStr c.item) "note" n 0 (some (additions c))
+
+private unsafe def nerveRows : MetaM (List Json) := do
+  let exams ← (← constructors ``Nerve.Tariff).mapM fun ctor => do
+    let t ← evalExpr Nerve.Tariff (mkConst ``Nerve.Tariff) (mkConst ctor)
+    let r := t.rate
+    return pointRow r.division ctor.getString! "base" r.number 0 (some r.points)
+  return exams ++ [
+    pointRow "D239" "extraNerve" "note" 1 0 (some Nerve.extraNerve),
+    pointRow "D241" "emg" "base" 1 0 (some Nerve.Judgment.emg.points),
+    pointRow "D241" "other" "base" 2 0 (some Nerve.Judgment.other.points)]
+
+private unsafe def entRows : MetaM (List Json) := do
+  let exams ← (← constructors ``Ent.Tariff).mapM fun ctor => do
+    let t ← evalExpr Ent.Tariff (mkConst ``Ent.Tariff) (mkConst ctor)
+    let r := t.rate
+    return pointRow r.division ctor.getString! "base" r.number r.branch (some r.points)
+  return exams ++ [
+    pointRow "D250" "vector" "note" 0 0 (some Ent.vectorPoints),
+    pointRow "D250" "load" "note" 0 0 (some Ent.loadPoints)]
+
+private unsafe def eyeRows : MetaM (List Json) := do
+  let exams ← (← constructors ``Eye.Tariff).mapM fun ctor => do
+    let t ← evalExpr Eye.Tariff (mkConst ``Eye.Tariff) (mkConst ctor)
+    let r := t.rate
+    return pointRow r.division ctor.getString! "base" r.number r.branch (some r.points)
+  return exams ++ [
+    pointRow "D256" "wide" "note" 2 0 (some Eye.widePoints),
+    pointRow "D261" "child" "note" 0 0 (some (Eye.childAddition false)),
+    pointRow "D261" "childBeforeAfter" "note" 0 0 (some (Eye.childAddition true)),
+    pointRow "D264" "load" "note" 0 0 (some Eye.loadPoints)]
 
 private unsafe def points : MetaM (List Json) := do
   let blood ← (← constructors ``BloodMorphology.Item).mapM fun ctor => do
@@ -409,7 +445,7 @@ private unsafe def points : MetaM (List Json) := do
       ("D419", 4, .anteriorChamberFluid), ("D419", 5, .adrenalVenousSampling)]
   let collectionNotes := collectionInfants.map fun (code, noteNumber, item) =>
     pointRow code "infant" "note" noteNumber 0 (some (SpecimenCollection.infantPoints item 0))
-  return (← respiratoryRows) ++ (← monitoringRows) ++ [generalUrine] ++ generalAdditions ++ remote ++ specialUrine ++ [stripRatio] ++ sediment ++ fecal ++ blood.flatten ++ chemistry.reverse ++ puncture ++ [cxcl10, methylation] ++
+  return (← respiratoryRows) ++ (← monitoringRows) ++ (← nerveRows) ++ (← entRows) ++ (← eyeRows) ++ [generalUrine] ++ generalAdditions ++ remote ++ specialUrine ++ [stripRatio] ++ sediment ++ fecal ++ blood.flatten ++ chemistry.reverse ++ puncture ++ [cxcl10, methylation] ++
     tumor ++ tumorNotes ++ coagulation ++ coagulationNotes ++ [leukemia] ++ bcrAbl ++
     genetic ++ geneticBundle ++ chromosome ++ [banding] ++ gene ++
     [ccr4, fusion, egfr, egfrReduction] ++ residualDisease ++ oncology ++ [nudt15, apoe] ++

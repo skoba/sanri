@@ -182,6 +182,11 @@ def compare_clauses(fee: dict, notice: dict, rules: list[dict],
             prefix = "notice/ch2-part3/general"
         elif section in (3, 4) and block["kind"] == "division":
             prefix = f"notice/ch2-part3-section{section}/general"
+        elif section == 3 and block["kind"] == "ophthalmology_general":
+            for paragraph in paragraphs:
+                if paragraph["number"] is None:
+                    found["notice/ch2-part3-section3-subsection7/general/unnumbered"] += 1
+            continue
         elif section == 3 and block["kind"] == "respiratory_general":
             prefix = "notice/ch2-part3-section3-subsection1/general"
         elif (section, subsection) == (1, 1) and block["kind"] == "general_heading":

@@ -44,7 +44,7 @@ structure Amount where
   total : Nat
   deriving DecidableEq
 
-private def sum (f : Facts) := (f.exams.map Prod.snd).sum
+def sum (f : Facts) := (f.exams.map Prod.snd).sum
 
 structure Check where
   id : String

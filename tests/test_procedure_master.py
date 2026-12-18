@@ -31,6 +31,16 @@ def encoded(*rows: list[str]) -> bytes:
 
 
 class ProcedureMasterTests(unittest.TestCase):
+    def test_nerve_step_separate_from_base(self):
+        from tools.fee_ledger import nerve_step
+        points = [{"division": "D239", "kind": "note", "number": 1, "points": 17}]
+        cells = {92: "239", 94: "002", 30: "1", 31: "1", 32: "8", 33: "1", 34: "17.00", 35: "1"}
+        day = date(2026, 10, 22)
+        for changes, matched in [({}, True), ({33: "2"}, False), ({34: "18.00"}, False),
+                                 ({87: "20261101"}, False)]:
+            record = parse_row(synthetic(cells={**cells, **changes}))
+            self.assertEqual(nerve_step(points, [record], day)["matched"], matched)
+
     def test_typed_fields_and_division_keys(self):
         record = parse_row(synthetic(cells={12: "1010.50", 16: "1", 36: "2", 51: "3", 93: "04", 94: "012"}))
         self.assertEqual(record.points, Fraction(2021, 2))

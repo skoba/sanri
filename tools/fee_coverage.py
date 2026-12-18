@@ -137,7 +137,8 @@ def clause_paths(rule: dict) -> list[tuple[str, ...]]:
         patterns = {
             "primary": (rf"{division}/(?:heading|item/{number}(?:/{kana}|/note(?:/{number}(?:/{kana})?)?)?|note/(?:{number}(?:/{kana})?|{kana}|unnumbered/{number}))",
                         rf"ch{number}-part{number}(?:-section{number})?(?:-subsection{number})?/general/(?:{number}(?:/{kana})?|unnumbered)"),
-            "notice": (rf"{division}/paragraph/(?:{number}(?:/{kana}(?:/{number}|/{kana}(?:/{number})?)?)?|unnumbered)",
+            "notice": (r"ch2-part3-section3-subsection7/general/unnumbered",
+                       rf"{division}/paragraph/(?:{number}(?:/{kana}(?:/{number}|/{kana}(?:/{number})?)?)?|unnumbered)",
                        rf"ch{number}-part{number}(?:-section{number})?(?:-subsection{number})?/(?:general|emergency|rapid)/{number}(?:/{number}(?:/{kana}(?:/{kana})?)?)?"),
             "clarification": (rf"[a-z0-9-]+/question/{number}",),
         }

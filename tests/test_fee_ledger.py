@@ -31,9 +31,19 @@ class FeeLedgerTests(unittest.TestCase):
 
     def test_physiology_comparison_keys(self):
         from tools.fee_ledger import primary_key
+        for group, label, number in [("14", "筋電図検査", 1), ("18", "その他", 2), ("14", "その他", 0)]:
+            row = {"区分": "D241", "項番": "0", "省略漢字名称": "合成" + label,
+                   "検査等実施判断グループ区分": group}
+            self.assertEqual(primary_key(row, "base"), ("D241", number, "base"))
+        eeg = {"区分": "D235", "項番": "0", "省略漢字名称": "合成検査"}
+        self.assertEqual(primary_key(eeg, "note"), ("D235", 1, "note"))
+        self.assertEqual(primary_key(eeg, "base"), ("D235", 0, "base"))
+        eeg["省略漢字名称"] += "（他医描写）"
+        self.assertEqual(primary_key(eeg, "base"), ("D235", 2, "note"))
         for division, numbers in [("D206", [(3, 1), (4, 2), (5, 3), (6, 4),
                                              (7, 5), (8, 6), (9, 10)]),
-                                  ("D215", [(6, 1), (7, 2), (8, 7)]), ("D230", [(3, 1)]),
+                                  ("D215", [(6, 1), (7, 2), (8, 7)]), ("D230", [(3, 1)]), ("D250", [(7, 0)]),
+                                  ("D256", [(4, 2)]), ("D261", [(4, 0)]), ("D264", [(1, 0)]),
                                   ("D207", [(3, 1)]), ("D210", [(3, 2)]), ("D211", [(0, 3)])]:
             for raw, note in numbers:
                 row = {"区分": division, "項番": str(raw)}
