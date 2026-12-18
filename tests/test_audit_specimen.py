@@ -71,6 +71,18 @@ class SpecimenAuditTests(unittest.TestCase):
         self.assertEqual([row["classification"] for row in rows],
                          [MATCH, UNKNOWN, UNKNOWN, REPRESENTATION, REPRESENTATION, UNKNOWN])
 
+    def test_antigen_series_only_projects_the_ordinary_series_limit(self):
+        mapping = {"a": {"lean": {"division": "D005", "kind": "base", "item": "tumorCellAntigens"},
+                         "master": {"入外適用区分": "0"}}}
+        rows = [{"codes": ["a"], "unit": unit, "limit": limit, "special": special, "rows": []}
+                for unit, limit, special in (
+                    ("141", 1, False), ("121", 1, False), ("141", 2, False), ("141", 1, True),
+                )]
+        compare_tables({"frequency": rows, "inclusion": []}, mapping, {})
+        self.assertEqual([row["classification"] for row in rows],
+                         [REPRESENTATION, UNKNOWN, UNKNOWN, UNKNOWN])
+        self.assertEqual(rows[0]["clauses"], ["notice/D005/paragraph/12/u"])
+
     def test_reviewed_tumor_frequency_applies_to_the_normal_patient_limit(self):
         mapping = {"a": {"lean": {"division": "D004-2", "kind": "base", "item": "drugAid", "number": 1},
                          "master": {"入外適用区分": "0"}}}

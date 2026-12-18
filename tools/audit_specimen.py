@@ -1231,8 +1231,10 @@ def compare_tables(tables, mapping, locations):
             elif (table == "frequency" and keys == {("D005", "tumorCellAntigens")}
                   and (rel["unit"], rel["limit"], rel["special"]) == ("141", 1, False)):
                 comparison = grade(
-                    UNMODELED, "通知には抗体の種類・回数によらない一連の所定点数がある",
-                    reason_type="一連での複数実施の集約が未形式化",
+                    REPRESENTATION, "確認済みの適格な一連を1単位に集約。表はコード別の一連上限",
+                    reason_type="非空の実施群の集約とコード別上限の差",
+                    lean_definition="BloodMorphology.antigenAggregation",
+                    unreadable=["一連の同定範囲", "実施ごとの適格性"],
                     clauses=["notice/D005/paragraph/12/u"])
             elif (table == "frequency" and keys == {("D015", "tarc")}
                   and (rel["unit"], rel["limit"]) == ("141", 1)):

@@ -1,4 +1,5 @@
 import Sanri.Logic
+import Sanri.History
 import Sanri.SpecimenJudgment
 import Sanri.OutpatientConsultation
 
@@ -266,6 +267,99 @@ def terminalTransferaseRule : Rule Context Unit :=
 def tumorAntigenRule : Rule Context Unit :=
   ⟨"notice/D005/paragraph/12", notice "PDF339頁 D005(12)", fun c _ =>
     c.item = .tumorCellAntigens → c.meetsTumorAntigenRequirements = some true⟩
+
+/-- 項15の実施。方法と抗体の識別は集約キーに使わない。 -/
+structure AntigenTest where
+  methodId : Nat
+  antibodyId : Nat
+  evidence : AntigenEvidence
+
+abbrev AntigenPerformance := History.Performance AntigenTest
+
+def AntigenTest.context (t : AntigenTest) : Context :=
+  { item := .tumorCellAntigens
+    meetsTumorAntigenRequirements := some (t.evidence.monoclonalMethodWithClassification &&
+      t.evidence.qualifyingDisease && t.evidence.approvedAntibody) }
+
+theorem antigen_requirements_iff (t : AntigenTest) :
+    tumorAntigenRule.holds t.context () ↔
+      antigenMethod.holds t.evidence () ∧ antigenDisease.holds t.evidence () ∧
+      t.evidence.approvedAntibody = true := by
+  simp [tumorAntigenRule, AntigenTest.context, antigenMethod, antigenDisease, and_assoc]
+
+/-- 項15の対象履歴を外部で確認し、一連ごとに照会する。日付はキーに含めない。 -/
+structure AntigenQuery where
+  patient : Nat
+  institution : Nat
+  series : Nat
+  history : List AntigenPerformance
+
+/-- 同じ患者・機関の未同定実施は、照会した一連に属さないと断定できない。 -/
+def AntigenQuery.members (q : AntigenQuery) : Option (List AntigenPerformance) := do
+  let localRows := q.history.filter fun p =>
+    p.site.patient == q.patient && p.site.institution == q.institution
+  guard (localRows.all fun p => p.series.isSome)
+  return localRows.filter fun p => p.series == some q.series
+
+/-- 空群・一連未同定・適格性未確認には単位数を返さない。 -/
+def AntigenQuery.confirmed (q : AntigenQuery) : Bool :=
+  q.members.any fun rows => !rows.isEmpty && rows.all fun p =>
+    p.item.context.meetsTumorAntigenRequirements == some true
+
+def AntigenQuery.units (q : AntigenQuery) : Option Nat :=
+  if q.confirmed then some 1 else none
+
+def antigenAggregation : Rule AntigenQuery Nat :=
+  ⟨antigenSeries.id, antigenSeries.source, fun q n => q.confirmed = true ∧ n = 1⟩
+
+theorem antigen_units_iff (q : AntigenQuery) (n : Nat) :
+    Satisfies [antigenAggregation] q n ↔ q.units = some n := by
+  simp [satisfies_cons, satisfies_nil, antigenAggregation, AntigenQuery.units]
+  exact fun _ => eq_comm
+
+theorem antigen_determines :
+    DeterminesOn (fun q => q.confirmed = true) [antigenAggregation] := by
+  intro q h
+  simp [DeterminesAt, SatisfiableAt, UniqueAt, antigen_units_iff, AntigenQuery.units, h]
+
+theorem antigen_singleton (p : AntigenPerformance) (s n : Nat) (hs : p.series = some s) :
+    antigenAggregation.holds ⟨p.site.patient, p.site.institution, s, [p]⟩ n ↔
+      antigenMethod.holds p.item.evidence () ∧ antigenDisease.holds p.item.evidence () ∧
+      antigenSeries.holds p.item.evidence n := by
+  simp [antigenAggregation, AntigenQuery.confirmed, AntigenQuery.members, hs, guard, Option.any,
+    AntigenTest.context, antigenMethod, antigenDisease, antigenSeries, and_assoc]
+
+/-- 集約した単位数に対応する所定点数は、群内のどの実施の個別評価からも得られる。 -/
+theorem antigen_series_points (q : AntigenQuery) (n : Nat)
+    (h : Satisfies [antigenAggregation] q n) {rows : List AntigenPerformance}
+    (hm : q.members = some rows) :
+    rows ≠ [] ∧ ∀ p ∈ rows, assess p.item.context =
+      .payable (n * Item.tumorCellAntigens.basePoints) 0 := by
+  obtain ⟨hc, rfl⟩ := h antigenAggregation (by simp)
+  simp [AntigenQuery.confirmed, hm, Option.any] at hc
+  refine ⟨hc.1, fun p hp => ?_⟩
+  have he : eligible p.item.context = some true := hc.2 p hp
+  unfold assess
+  rw [he]
+  rfl
+
+private def antigenExample (id method antibody : Nat) (series : Option Nat) : AntigenPerformance :=
+  { id, series, site := ⟨1, 2, ⟨⟨2026, 9⟩, ⟨21, by decide⟩⟩⟩
+    item := ⟨method, antibody, ⟨true, true, true⟩⟩ }
+
+theorem antigen_three_tests :
+    (AntigenQuery.mk 1 2 7 [antigenExample 1 1 1 (some 7), antigenExample 2 2 2 (some 7),
+      { antigenExample 3 1 3 (some 7) with
+        site := ⟨1, 2, ⟨⟨2026, 9⟩, ⟨22, by decide⟩⟩⟩ }]).units = some 1 := by decide
+
+theorem antigen_two_series :
+    let rows := [antigenExample 1 1 1 (some 7), antigenExample 2 1 1 (some 8)]
+    (AntigenQuery.mk 1 2 7 rows).units = some 1 ∧
+    (AntigenQuery.mk 1 2 8 rows).units = some 1 := by decide
+
+theorem antigen_pending :
+    (AntigenQuery.mk 1 2 7 [antigenExample 1 1 1 (some 7), antigenExample 2 2 2 none]).units = none ∧
+    (AntigenQuery.mk 1 2 7 []).units = none := by decide
 
 def eligibilityRules : List (Rule Context Unit) :=
   [esrPerformanceRule, cellClassRule, bloodCountRule,
