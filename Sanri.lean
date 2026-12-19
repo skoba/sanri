@@ -133,3 +133,4 @@ import Sanri.CaseStudies.Clinical
 import Sanri.EndoscopyTariff
 import Sanri.EndoscopyOutpatient
 import Sanri.CaseStudies.Endoscopy
+import Sanri.CaseStudies.PhysiologicalProjection
