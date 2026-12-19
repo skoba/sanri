@@ -5,11 +5,12 @@ from dataclasses import asdict
 import json
 from itertools import combinations, product
 
-from .audit_specimen import DAY, code_kind, registered_snapshot, table_rows
+from .audit_specimen import DAY, code_kind, correspondence, normalized_name, registered_snapshot, table_rows
 from .fee_ledger import load_lean, primary_key, read_index
 from .r08_inventory import compact, notice_spans, numbered_lines
 from .pdf_sources import LOCAL, PRIMARY_SOURCE, NOTICE_SOURCE, NOTICE_PDF
 from .local_pdf import verified_pdf_pages
+from .physiological_screen import SCREEN
 from .procedure_master import load_registered, require, _write
 
 OUT = LOCAL / "audits" / "physiological"
@@ -181,6 +182,354 @@ MONTHLY = {
 }
 
 
+CATHETER = {
+    "D206": ("primary/D206/note/8",),
+    "D325": ("primary/D325/note/2",),
+    "D324": ("primary/D324/note/2", "notice/D324/paragraph/unnumbered"),
+    "D215": ("primary/D215/note/5", "notice/D215/paragraph/19+notice/D215/paragraph/19/e"),
+}
+EYE_CHILDREN = {"D255-2": ("D255", "D257", "D273"), "D256-2": ("D256",),
+                "D256-3": ("D256",), "D274-2": ("D265-2", "D274")}
+
+
+def eye_child(parent, child):
+    return child["division"] in EYE_CHILDREN.get(parent, ()) and (
+        parent != "D256-2" or child["number"] == 1)
+
+
+LIVER = {
+    ("D215-2", "D215-3"): ("primary/D215-3/note/unnumbered/1", "notice/D215-3/paragraph/2"),
+    ("D215-2", "D215-4"): ("primary/D215-4/note/unnumbered/1", "notice/D215-4/paragraph/3"),
+    ("D215-3", "D215-4"): ("primary/D215-4/note/unnumbered/1", "notice/D215-4/paragraph/3"),
+}
+ENG = ("notice/D250/paragraph/6", "notice/D278/paragraph/unnumbered")
+RI = {"D292", "D293"}
+ADD_MONTH = "notice/D206/paragraph/6"
+
+
+def monthly_addition(p):
+    return p["division"] == "D206" and p["kind"] == "note" and p["number"] in (3, 4, 5, 6)
+
+
+# 1区分に複数の単位がある場合も、端点側から独立に列挙する。
+def notice_id(d, n):
+    return f"notice/{d}/paragraph/{n}"
+
+
+def note_id(d):
+    return f"primary/{d}/note/unnumbered/1"
+
+
+# 区分、単価の種類、表の単位、上限、根拠。患者・施設、適格性、履歴の区切りは固定。
+LIMITS = {
+    ("D207", "indicatorSkinTemperature"): ("56", 1, 4),
+    ("D207", "skinPerfusionPressure"): ("141", 2, 5),
+    ("D207", "endothelialFunction"): ("131", 1, 6),
+    ("D208", "portableEventMemoryEcg"): ("141", 1, 4),
+    ("D212", "realtimeEcg"): ("141", 1, 2),
+    ("D212-2", "portableEventRecorderEcg"): ("141", 1, "unnumbered"),
+    ("D221-2", "compartmentPressure"): ("109", 1, note_id("D221-2")),
+    ("D231-2", "subcutaneousGlucose"): ("141", 1, 3),
+    ("D236-2", "preop"): ("56", 1, 1),
+    ("D236-3", "spontaneous"): ("53", 1, 1),
+    ("D236-3", "otherMagnetic"): ("53", 1, 2),
+    ("D237-2", "latency"): ("131", 1, 1),
+    ("D237-3", "wake"): ("131", 1, 1),
+    ("D240", "pupil"): ("141", 1, 2),
+    ("D244-2", "first"): ("135", 1, "primary/D244-2/item/1"),
+    ("D251", "voice"): ("141", 1, 2),
+    ("D286-2", "inulin"): ("146", 1, 2),
+    ("D288", "glucagon"): ("141", 1, 1),
+    ("D290-2", "pad"): ("131", 1, "unnumbered"),
+    ("D298", "olfactory"): ("141", 1, "unnumbered"),
+    ("D310-2", "patency"): ("141", 1, "unnumbered"),
+}
+
+
+def other_limits(p):
+    d, item = p["division"], p["item"]
+    if p["kind"] == "note":
+        if d == "D264" and item == "load":
+            yield "150", 1, notice_id(d, 2), MATCH, "同一検査で負荷の種類・回数を問わず加算1回"
+        if (d, p.get("number")) in (("D207", 1), ("D230", 1)):
+            ref = "primary/D207/item/3/note/1" if d == "D207" else "primary/D230/note/1"
+            yield "135", 1, ref, UNKNOWN, "単位未確定。挿入開始日と初回の起算範囲"
+        return
+    if p["kind"] != "base":
+        return
+    fixed = "適格な一患者一施設、同じ履歴単位の同一コード上限のみ"
+    if (d, item) in LIMITS:
+        unit, count, source = LIMITS[d, item]
+        ref = source if "/" in str(source) else notice_id(d, source)
+        condition = {
+            "skinPerfusionPressure": "2箇所以上の一連に限定",
+            "indicatorSkinTemperature": "対象手術の術後のみ",
+            "preop": "手術ごとの術前のみ",
+            "first": "初回枝のみ。植込型等の読替を除く",
+            "pupil": "薬剤の種類をまたぐ一連",
+            "inulin": "同じ6暦月を固定",
+        }.get(item, fixed)
+        yield unit, count, ref, MATCH, condition
+    if d == "D231-2" and p.get("clinic"):
+        yield "146", 2, "primary/D231-2/note/2", MATCH, "届出診療所、同じ6暦月を固定"
+    if d == "D233":
+        yield "131", 1, note_id(d), DIFF, "項目数の枝をまたぐ患者月枠とコード別上限"
+    if d == "D234":
+        yield "121", 1, notice_id(d, 3), UNKNOWN, "単位未確定。概ね24時間の連続実施と暦日の対応"
+    if d == "D244" and p.get("number") in (3, 4, 5, 6) and (p["number"] != 3 or item == "simple"):
+        yield "141", 1, f"primary/D244/item/{p['number']}", MATCH, "種目をまとめた一連。項3はロのみ"
+    if d == "D244-2" and item == "later":
+        yield "131", 2, note_id(d), DIFF, "初回を含む共有月枠と後続コード上限"
+    if d == "D263-2":
+        yield "56", 2, notice_id(d, "unnumbered"), DIFF, "手術前後各1回と手術当り合計2回"
+    if d in ("D283", "D284", "D285") and item != "screening":
+        yield "121", 1, note_id(d), UNKNOWN, "単位未確定。主たる一種類から同一種類の反復回数は決まらない"
+    if d == "D291-2":
+        yield "147", 3, notice_id(d, 1), UNKNOWN, "単位未確定。通知の12月と告示の年の起算関係"
+
+
+def remaining_frequency(record, row):
+    d = record.division
+    if d in ("D257", "D273"):
+        return (notice_id("D257", 3), notice_id("D273", 3)), "再検査と準用コードの対応未確定"
+    if d == "D288":
+        return (notice_id(d, 3), notice_id(d, 4)), "準用の負荷内容・一連の対応未確定"
+    if d == "D237":
+        if row["unit"] == "131":
+            return (notice_id(d, 6),), "初回月の効果判定例外と共有枠・特例の対応未確定"
+        return (notice_id(d, record.item),), "治療効果判定の6月枠と特例の対応未確定"
+    return {
+        "D217": ((note_id(d), notice_id(d, 1)), "年と12月、4月例外と特例の対応未確定"),
+        "D219": ((notice_id(d, 2),), "外来暦週の起算と特例の対応未確定"),
+        "D258-2": ((notice_id(d, 1), notice_id(d, 2), notice_id(d, 3)), "適応別頻度と特例の対応未確定"),
+        "D258-3": ((notice_id(d, 1), notice_id(d, 2)), "年と12月、記載条件と特例の対応未確定"),
+        "D261": ((notice_id(d, 3), notice_id(d, 4)), "前後各回・処方条件と特例の対応未確定"),
+        "D282-4": ((note_id(d), notice_id(d, "unnumbered")), "新病変等と特例の対応未確定"),
+        "D285": ((notice_id(d, 11),), "医学的必要性と記載の例外・特例の対応未確定"),
+    }.get(d)
+
+
+MAIN_SIMULTANEOUS = {
+    ("D237", "D237-2"): ("D237-2", 3),
+    ("D258", "D258-3"): ("D258-3", 3),
+    ("D258-2", "D258-3"): ("D258-3", 3),
+    ("D282-2", "D282-2"): ("D282-2", 2),
+    ("D286", "D286-2"): ("D286-2", 3),
+    ("D298", "D298-2"): ("D298-2", 2),
+    ("D298", "D299"): ("D298-2", 2),
+    ("D298-2", "D299"): ("D298-2", 2),
+    ("D311", "D311-2"): ("D311", 1),
+    ("D314", "D315"): ("D314", 2),
+}
+ECG = "notice/D208/paragraph/5+notice/D208/paragraph/5/i"
+
+
+def last_pairs(table, row, points):
+    a, b = points
+    d, e = a["division"], b["division"]
+    pair = tuple(sorted((d, e)))
+    if table == "inclusion" and row["unit"] == "3":
+        if d == "D318" and e in ("D317", "D317-2"):
+            return MATCH, (notice_id(d, "unnumbered"),), "同時、内視鏡本体の別算定なし"
+        if d == "D240" and a["item"] == "tensilon" and e == "D264":
+            return MATCH, (notice_id(d, 1),), "負荷時の一環と確定した同時眼圧測定本体のみ"
+        if d == e == "D215" and a["item"] in ECHO:
+            return UNKNOWN, (notice_id(d, 11),), "単位未確定。項2の加算と心臓超音波の構成費用の対応"
+    if table == "exclusion_month" and d == e == "D247" and row["direction"] in ("1", "2"):
+        if {a["item"], b["item"]} == {"spontaneous", "evoked"} and points[int(row["direction"])-1]["item"] == "evoked":
+            return MATCH, (notice_id(d, "unnumbered"),), "同月ロ優先、イは別算定なし"
+    if table != "exclusion_simultaneous":
+        return
+    if row["direction"] == "3":
+        if pair in MAIN_SIMULTANEOUS:
+            ref = notice_id(*MAIN_SIMULTANEOUS[pair])
+            if "D286" in pair and not any(p.get("renal") for p in points):
+                return
+            if pair == ("D282-2", "D282-2") and a["item"] == b["item"]:
+                return
+            condition = "腎の検査に限定。" if "D286" in pair else ""
+            return DIFF, (ref,), condition + "併施確定。方向3に主検査の指定なし"
+        if pair == ("D215", "D215") and {a["item"], b["item"]} == {
+                "continuousCerebralDoppler", "mappingCerebralDoppler"}:
+            return DIFF, ("primary/D215/note/4",), "ロとハの併施。方向3に主指定なし"
+        if pair == ("D257", "D273"):
+            return MATCH, (notice_id("D273", 1),), "同時の独立本体のみ。生体染色再検を除外"
+    if row["direction"] not in ("1", "2"):
+        return
+    winner = points[int(row["direction"]) - 1]
+    loser = points[2 - int(row["direction"])]
+    if pair == ("D296-2", "D298") and winner["division"] == "D298":
+        return MATCH, (notice_id("D296-2", "unnumbered"),), "同時、D296-2の算定なし"
+    if d == e == "D215" and winner["item"] == "fetalEcho" and loser["item"] == "fetalDoppler":
+        return MATCH, (notice_id(d, 14),), "胎児心エコーに伴う同時の胎児心音観察のみ"
+    if pair == ("D211", "D215") and winner["item"] == "stressEcho":
+        return MATCH, (notice_id("D215", 15),), "負荷心エコーと併施した同時のD211本体のみ"
+    if winner["item"] == "tWaveAlternans" and loser["division"] in ("D208", "D209", "D210", "D211"):
+        return MATCH, (notice_id("D210-4", 2),), "当該検査のための同時実施と確定した列挙本体のみ"
+    if winner["item"] == "latePotential" and loser["division"] == "D208":
+        return MATCH, (ECG,), "当該検査のため同時に行った他のD208本体のみ"
+    if winner["item"] == "headUpTilt" and loser["division"] == "D208":
+        return MATCH, (notice_id("D225-4", 4),), "試験に伴う同時の心電図本体のみ"
+
+
+def remaining_pair(table, records):
+    a, b = records
+    d, e = a.division, b.division
+    pair = tuple(sorted((d, e)))
+    if table == "exclusion_month" and d == e == "D237":
+        return (notice_id(d, 6),), "初回月の主たる二つと方向3・特例の対応未確定"
+    if table == "inclusion":
+        if d == "D237" and e in ("D214", "D223", "D223-2"):
+            return (notice_id(d, a.item),), "単位未確定。連続測定の一環と同時、準用・方式の対応"
+        if d in ("D209", "D211") and e == "D208":
+            return (f"primary/{d}/note/2",), "他医描写の診断が負荷の一連に入るか未確認"
+        if d == "D255-2" and e in EYE_CHILDREN[d]:
+            return (note_id(d),), "準用先・方式への拡張未確認"
+        if d == "D240" and e == "D264":
+            return (notice_id(d, 1),), "眼圧測定の加算への拡張未確認"
+        if d == e == "D215":
+            return (notice_id(d, 11),), "項2の加算と心臓超音波の構成費用の対応未確認"
+    if table != "exclusion_simultaneous":
+        return
+    if d == e == "D310":
+        return ("primary/D310/note/1", notice_id(d, 3)), "後続検査例外と特例の対応未確定"
+    if d == e == "D313":
+        return (notice_id(d, 3), notice_id(d, 2)), "反復例外と同時・特例の対応未確定"
+    if d == e == "D214":
+        return (notice_id(d, 4),), "当該目的の脈波図と特例の対応未確定"
+    if d == e == "D215":
+        return (notice_id(d, 2),), "方向未確定。同一部位と主たる方式の確定が必要"
+    if pair == ("D261", "D263"):
+        return (notice_id("D261", 3),), "方向未確定。初回・処方・小児の例外と同時の関係"
+    if pair == ("D257", "D273"):
+        return (notice_id("D273", 1), notice_id("D257", 3)), "再検査の準用先と本体の区別"
+    if "D210-4" in pair:
+        return (notice_id("D210-4", 2),), "他医描写の診断への拡張未確認"
+    if "D208" in pair:
+        return (ECG,), "他の心電図の範囲と他医描写・別区分への適用未確認"
+
+
+def frequency_rules(p):
+    """単価端点から、単位、上限、根拠、比較範囲を生成。"""
+    d, item = p["division"], p["item"]
+    yield from other_limits(p)
+    if monthly_addition(p):
+        yield "131", 1, ADD_MONTH, DIFF, "注3〜6の患者共有月枠と加算別上限"
+    if d == "D250" and item == "load" and p["kind"] == "note":
+        yield "112", 1, "notice/D250/paragraph/7", MATCH, "刺激・負荷加算の1種目のみ"
+    if d == "D238":
+        yield "131", 1, "primary/D238/note/1", DIFF, "遠隔を含む共通月枠とコード別上限"
+    if p["kind"] != "base":
+        return
+    fixed = "一患者・一施設、適格性と枝・一連を確定した同一コードのみ"
+    if d == "D206":
+        yield "141", 1, "primary/D206/note/8", DIFF, "種類・挿入回数をまたぐ一連とコード別上限"
+    if d == "D220" and item in ("monitorFirst", "monitorSecond"):
+        yield "131", 7, "notice/D220/paragraph/6", UNKNOWN, "単位未確定。再装着・中止を含む経過日帯と暦月内の算定日数の対応"
+    if d in ("D222-2", "D223", "D224", "D225-2", "D228", "D229"):
+        yield "121", 1, f"primary/{d}/heading", MATCH, fixed
+    if d == "D215-4":
+        yield "144", 1, "notice/D215-4/paragraph/1", MATCH, fixed + "、同じ3暦月を固定"
+    if d == "D250":
+        if item in ("standard", "frenzel"):
+            yield "141", 1, f"notice/D250/paragraph/{1 if item == 'standard' else 4}", MATCH, fixed
+        if item in ("dish", "otherEng"):
+            yield "141", 1, "primary/D250/item/4", MATCH, fixed + "、誘導数不問"
+        if item == "special":
+            yield "150", 1, "notice/D250/paragraph/2", MATCH, "列挙された同一種目の検査1回のみ"
+    if d == "D222-2":
+        yield "144", 1, "notice/D222-2/paragraph/unnumbered", MATCH, fixed + "、同じ3暦月を固定"
+    if (d in ("D222", "D225", "D227", "D230") and p.get("number") == 2) or d == "D226":
+        yield "121", 1, f"primary/{d}/item/{p['number']}", MATCH, fixed
+    if d in ("D223-2", "D231"):
+        yield "141", 1, f"primary/{d}/heading", MATCH, fixed
+    if d in ("D235-2", "D235-3"):
+        ref = f"notice/{d}/paragraph/unnumbered"
+        yield "121", 1, ref, MATCH, fixed
+        if d == "D235-2":
+            yield "53", 14, ref, MATCH, "日単位と併用し同一患者14日上限のみ"
+        else:
+            yield "53", 15, ref, DIFF, "目的ごと5日とコード別患者15回"
+    if d == "D291":
+        early = item == "early"
+        ref = f"notice/D291/paragraph/{1 if early else 2}"
+        yield "126", 1, ref, MATCH, "抗原・濃度・照射、箇所番号と枝を固定し1箇所1回のみ"
+        if early:
+            yield "150", 21, ref, MATCH, "一検査一種類で第1〜21箇所の枝のみ。検査全体の上限ではない"
+    if d == "D293" and item == "uptake":
+        yield "141", 1, "primary/D293/item/1", MATCH, fixed
+    if d == "D239":
+        if item == "muscle":
+            for unit in ("110", "123"):
+                yield unit, 1, "primary/D239/item/1", MATCH, "針電極の有無を固定。肢又は筋ごとの単位のみ"
+        if item == "induced":
+            yield "140", 1, "primary/D239/item/2", MATCH, "同一神経につき1単位。加算額は別"
+            yield "150", 8, "primary/D239/note/1", DIFF, "基本1と追加7神経相当の加算額上限と検査別回数"
+        if item in ("magnetic", "singleFiber"):
+            yield "141", 1, f"notice/D239/paragraph/{p['number']}", MATCH, fixed
+    if d == "D239-3":
+        yield "141", 1, "notice/D239-3/paragraph/1", MATCH, fixed
+    if d == "D239-2":
+        yield "141", 1, "primary/D239-2/heading", MATCH, fixed
+    if d == "D241":
+        yield "131", 1, "primary/D241/note/unnumbered/1", DIFF, "判断料間で共有する月枠とコード別上限"
+    if d in ("D205", "D256-2", "D256-3", "D270-2", "D274-2", "D294", "D324"):
+        note = "1" if d == "D324" else "unnumbered/1"
+        yield "131", 1, f"primary/{d}/note/{note}", MATCH, fixed
+
+
+def reviewed(table, row, points):
+    a = points[0]
+    d = a["division"]
+    if table == "frequency":
+        for unit, limit, ref, label, reason in frequency_rules(a):
+            if (row["unit"], row["limit"]) == (unit, limit):
+                refs = (ref, "primary/D220/item/2") if d == "D220" else (ref,)
+                if d == "D291-2":
+                    refs += ("primary/D291-2/note/1",)
+                if d == "D263-2":
+                    refs += (note_id(d),)
+                return label, refs, reason
+        return
+    b = points[1]
+    if table == "exclusion_simultaneous" and row["direction"] == "3" and all(map(monthly_addition, points)):
+        return DIFF, ("primary/D206/note/7", ADD_MONTH), "主加算の指定と同月全体への適用を同時方向3では保持しない"
+    if table == "exclusion_month" and row["direction"] == "3" and all(map(monthly_addition, points)):
+        return DIFF, ("primary/D206/note/7", ADD_MONTH), "同月方向3は主加算の指定を保持しない"
+    if not all(p["kind"] == "base" for p in points):
+        return
+    result = last_pairs(table, row, points)
+    if result:
+        return result
+    pair = tuple(sorted((d, b["division"])))
+    if table == "exclusion_simultaneous":
+        if pair in LIVER:
+            return UNKNOWN, LIVER[pair], "方向未確定。告示の算定患者条件と通知の実施日起算3月包括・例外の適用順未確認"
+        if row["direction"] == "3" and pair == ("D250", "D278") and any(
+                p["item"] in ("dish", "otherEng") for p in points):
+            return DIFF, ENG, "併施確定。方向3に主検査の指定なし"
+        if row["direction"] == "3" and pair == ("D256", "D256"):
+            if a["number"] != b["number"]:
+                return DIFF, ("notice/D256/paragraph/2",), "別項の同時実施。方向3に主検査の指定なし"
+            return UNKNOWN, ("notice/D256/paragraph/2", "notice/D256/paragraph/7"), "方向未確定。同一項内の独立撮影と変換を識別できない"
+    if table == "exclusion_month":
+        if d == b["division"] == "D241" and a["item"] != b["item"] and row["direction"] == "3":
+            return SUSPECT, (note_id(d), notice_id(d, "unnumbered")), "混在月は項1指定。方向3では項2を選べる"
+        if {d, b["division"]} == {"D265", "D265-2"} and row["direction"] in ("1", "2"):
+            if points[int(row["direction"]) - 1]["division"] == "D265-2":
+                return MATCH, ("primary/D265-2/note/unnumbered/1",), "同月、形状解析を残し曲率の別算定なし"
+    if table == "inclusion" and row["unit"] == "3" and eye_child(d, b):
+        return MATCH, (f"primary/{d}/note/unnumbered/1",), "同一眼で併施を確定した同時実施の子の別算定なし"
+    if table == "exclusion_simultaneous" and row["direction"] == "3" and d == b["division"] == "D236":
+        items = {a["item"], b["item"]}
+        if items in ({"auditory"}, {"auditory", "steady"}):
+            ref = "primary/D236/item/3/note" if len(items) == 1 else "notice/D236/paragraph/2"
+            return DIFF, (ref,), "同時に異なる種類を実施。方向3は主検査の指定を保持しない"
+    if table == "inclusion" and row["unit"] == "3" and d in CATHETER and b["division"] == "D220":
+        if d != "D215" or a["item"] == "intravascularUltrasound":
+            return UNKNOWN, CATHETER[d], "単位未確定。親に帰属する監視と同時の対応。独立目的・時間外の扱いが必要"
+
+
 def additional(table, row, points):
     if not all(p["kind"] == "base" for p in points):
         return
@@ -222,22 +571,21 @@ def additional(table, row, points):
             ref = ("notice/D220/paragraph/4",)
             if a["method"] != b["method"]:
                 return DIFF, ref, "同日異方式。方向3は主たる方法の指定を保持しない"
-            return UNKNOWN, ref, "方向未確定。同一方式の時間・日数枝間に主従選択を適用できるか未確認"
+            return UNKNOWN, ref + ("primary/D220/item/2", "notice/D220/paragraph/6",
+                                   "notice/D220/paragraph/7"), "方向未確定。同一方式の別実施への主従適用、日数起算と時間通算の確認が必要"
     if table == "exclusion_simultaneous" and row["direction"] == "3":
         for parent, other in ((a, b), (b, a)):
             if parent["division"] == "D237" and parent["item"] in SLEEP and sleep_peer(other):
                 n = SLEEP[parent["item"]]
                 return MATCH, (f"notice/D237/paragraph/{n}",), "同時実施確定、二本体の併算定禁止のみ。優先指定なし"
     if table == "inclusion":
-        if d == "D215" and a["item"] == "intravascularUltrasound" and b["division"] == "D220":
-            return UNKNOWN, ("primary/D215/note/5",), "単位未確定。検査への帰属と同時との対応"
         if d == "D209" and b["division"] == "D208" and row["unit"] == "1":
             return MATCH, ("primary/D209/note/2", "notice/D209/paragraph/4"), "同一患者、負荷の一連・同日の心電図"
         if d == "D215" and a["item"] in ECHO and row["unit"] == "3" and (
                 b["division"] == "D213" or b["division"] == "D208" and
                 b["item"] in ("ecg12Lead", "ecg6Lead") or b["division"] == "D214" and
                 b["item"].startswith("wave")):
-            return MATCH, ("notice/D215/paragraph/10",), "心臓超音波と同時記録した心電・心音・脈波・心機図に限定"
+            return MATCH, ("primary/D215/note/3", "notice/D215/paragraph/10"), "心臓超音波と同時記録した心電・心音・脈波・心機図に限定"
 
 
 def assess(table, row, points):
@@ -246,7 +594,7 @@ def assess(table, row, points):
         return UNKNOWN, (), "特例の発動条件未確認"
     if not all(points):
         return UNKNOWN, (), "本監査の直接対応集合にない端点"
-    result = additional(table, row, points)
+    result = reviewed(table, row, points) or additional(table, row, points)
     if result:
         return result
     ds = [p["division"] for p in points]
@@ -265,6 +613,76 @@ def assess(table, row, points):
             and all(p["kind"] == "base" for p in points) and row["unit"] == "1"):
         return MATCH, (INCLUDE_RULE, SERIES_RULE), "同一患者・同日・負荷の一環で子の別算定なし"
     return UNKNOWN, (), "対象行に適用する条項未同定"
+
+
+SUSPECT = "資料間の不一致の疑い"
+BIOPSY_NOTICE = {"D415": 3, "D415-2": 1, "D415-3": 3, "D415-4": 3, "D415-5": 4, "D415-6": 2}
+COLLECTION = {
+    "D207": "notice/D207/paragraph/1", "D240": "notice/D240/paragraph/3",
+    "D286": "primary/D286/note/2", "D286-2": "notice/D286-2/paragraph/1",
+    "D287": "primary/D287/note/2", "D288": note_id("D288"), "D289": note_id("D289"),
+}
+
+
+def cross_section(table, row, divisions, points):
+    """登録版の第1・4節端点は検体監査の対応付けを再利用。親子と優先方向は入れ替えない。"""
+    d, e = divisions
+    a, b = points
+    if table == "inclusion" and row["unit"] == "3" and not row["special"]:
+        if d in ("D412", "D412-2") and e in ("D208", "D215") and a and a["kind"] == "base":
+            return DIFF, (notice_id(d, "unnumbered"),), "検体監査と同じ子区分への射影。生検への帰属は同時だけでは決まらない"
+        if d in COLLECTION and e == "D400":
+            ref = (COLLECTION[d],)
+            if not all(points):
+                return UNKNOWN, ref, "準用の検査と採血の対応未確認"
+            if b["kind"] != "base":
+                return UNKNOWN, ref, "採血本体の包括と乳幼児加算の扱い未確認"
+            if a["kind"] == "base" and (d != "D240" or a["item"] == "ischemia"):
+                return DIFF, ref, "検査に伴う採血本体。表の同時は検査への帰属を保持しない"
+    if not all(points):
+        if (d, e) == ("D215", "D415-2"):
+            return UNKNOWN, (notice_id(e, 1),), "準用端点と生検に用いた超音波の対応未確認"
+        return UNKNOWN, (), "相手節との端点対応未確認"
+    if table == "exclusion_month" and (d, e) == ("D313", "D003"):
+        return UNKNOWN, ("notice/D003/paragraph/4/u",), "診断補助又は病態把握と特例の対応未確認"
+    if row["special"]:
+        return UNKNOWN, (), "特例の発動条件未確認"
+    if table == "exclusion_day" and row["direction"] == "2":
+        if (d, e) == ("D007", "D231") and a["item"] == "glucose":
+            return MATCH, (notice_id(e, 4),), "同日血中測定の別算定なし"
+        if (d, e) == ("D000", "D296-3") and a["item"] in ("rapidAddition", "emergencyAddition") and b["kind"] == "note":
+            return UNKNOWN, (notice_id(e, 4),), "単位未確定。加算算定時の除外を独立の同日検査に拡張する範囲"
+    if table == "exclusion_month":
+        if (d, e) == ("D313", "D007") and b["item"] == "lrg" and row["direction"] == "3":
+            return DIFF, ("notice/D007/paragraph/46/i",), "同月併施を確定。方向3に主検査の指定なし"
+        if (d, e) == ("D303", "D415-6"):
+            return UNKNOWN, (notice_id(e, 2),), "単位未確定。同一生検から同月の独立実施への拡張根拠未確認"
+    if table == "exclusion_simultaneous":
+        if (d, e) == ("D012", "D296-3") and a["item"].endswith(".influenzaAntigen") and row["direction"] == "3":
+            return DIFF, (notice_id(e, 5),), "一連の治療期間と同時の差。双方の併算定禁止"
+        if e in BIOPSY_NOTICE and (d, e) in {
+                ("D302", "D415"), ("D302", "D415-2"), ("D302", "D415-3"), ("D302", "D415-4"),
+                ("D302", "D415-5"), ("D303", "D415-6"), ("D215", "D415-2")}:
+            ref = (notice_id(e, BIOPSY_NOTICE[e]),)
+            if d == "D215":
+                return UNKNOWN, ref, "単位未確定。生検に用いた超音波と独立の同時実施の区別"
+            if a["kind"] == b["kind"] == "base":
+                if row["direction"] == "3":
+                    return SUSPECT, ref, "生検の一環と確定。方向3では通知が別算定を除外する内視鏡側を選べる"
+                if row["direction"] == "2":
+                    return MATCH, ref, "生検に用いた同時の内視鏡本体に限定し生検側を採用"
+    if table == "inclusion":
+        if (d, e) == ("D231-2", "D007") and b["item"] == "glucose" and row["unit"] == "1":
+            return MATCH, (notice_id(d, 4),), "同日血中測定の別算定なし"
+        if row["unit"] == "3":
+            if d in CATHETER and e == "D007" and b["item"] == "bloodGas":
+                return UNKNOWN, CATHETER[d][:1], "単位未確定。検査への帰属と同時の対応"
+            if (d, e) == ("D240", "D007") and a["item"] == "ischemia" and b["item"] in (
+                    "potassium", "organicAcid/lactate"):
+                return DIFF, (notice_id(d, 3),), "負荷に伴う測定と同時の差"
+            if (d, e) == ("D414-2", "D295") and b["item"] == "ultrasound":
+                return MATCH, (notice_id(d, 2),), "生検に用いた同時の超音波内視鏡加算のみ。主内視鏡は別"
+    return UNKNOWN, (), "該当する節間条項未同定"
 
 
 def december(snapshot, lines):
@@ -353,12 +771,163 @@ def reverse(ledger, index, confirmed, notice, pages):
     return rows
 
 
-def reverse_cases(mapped, tables):
+def further_searches(mapped, base, specimen):
+    """第3節の直接対応端点から生成。相手節は検体監査で同定した有効端点を用いる。"""
+    def select(d, *items):
+        return [c for c in base[d] if not items or mapped[c]["item"] in items]
+
+    def notes(d, number):
+        return [c for c, p in mapped.items() if p["division"] == d and p["kind"] == "note"
+                and p["number"] == number]
+
+    def peers(d, *items):
+        return [c for c, p in specimen.items() if p and p["division"] == d and (
+            p["item"] in items if items else p["kind"] == "base")]
+
+    def pairs(left, right):
+        return sorted({tuple(sorted((x, y))) for x in left for y in right if x != y})
+
+    sim, inc, month = "exclusion_simultaneous", "inclusion", "exclusion_month"
+    yield "primary/D240/item/3", inc, product(select("D240", "ischemia"), peers("D007", "organicAcid/lactate"))
+    yield notice_id("D240", 3), inc, product(select("D240", "ischemia"), peers("D007", "potassium", "organicAcid/lactate"))
+    yield "primary/D288/item/1", inc, product(select("D288", "glucose"), peers("D007", "glucose"))
+    for d, refs in CATHETER.items():
+        parents = select(d, "intravascularUltrasound") if d == "D215" else base[d]
+        yield refs[0], inc, product(parents, select("D207", "cardiacOutput") + peers("D007", "bloodGas"))
+    yield notice_id("D206", 5), "frequency", [(c,) for c, p in mapped.items()
+        if p["division"] == "D206" and p["kind"] == "note" and 1 <= p["number"] <= 5]
+    yield notice_id("D261", 3), sim, pairs(notes("D261", 0), base["D263"])
+    # D200(2) は三項条件。第三の検査も実施した入力に固定し、各対を別に検索する。
+    yield notice_id("D200", 2), sim, pairs(select("D200", "functionalResidualCapacity"),
+                                           select("D200", "lungVolumes") + select("D202", "tracerWashout"))
+    sleep = [c for c in base["D237"] if mapped[c]["item"] in SLEEP]
+    yield "+".join(notice_id("D237", n) for n in (3, 4, 5)), sim, pairs(sleep, base["D239"])
+    yield notice_id("D241", "unnumbered"), month, combinations(sorted(base["D241"]), 2)
+    yield notice_id("D200", 4), inc, product(select("D200", "separateLungFunction"),
+        [c for c in base["D200"] if mapped[c]["item"] != "separateLungFunction"] + base["D201"])
+    yield "primary/D206/note/7", month, combinations(sorted(c for c, p in mapped.items()
+                                                           if monthly_addition(p)), 2)
+    yield ECG, sim, pairs(select("D208", "latePotential"), base["D208"])
+    yield notice_id("D210-4", 2), sim, pairs(base["D210-4"], base["D208"] + base["D209"] +
+                                           base["D210"] + base["D211"])
+    yield notice_id("D225-4", 4), sim, pairs(base["D225-4"], base["D208"])
+    yield notice_id("D214", 4), sim, pairs(select("D214", "vascularDistensibility"), base["D214"])
+    echo = [c for c in base["D215"] if mapped[c]["item"] in ECHO]
+    yield "primary/D215/note/3", inc, product(echo, base["D208"] + base["D213"] + base["D214"])
+    yield notice_id("D215", 11), inc, product(echo, notes("D215", 2))
+    yield notice_id("D215", 14), sim, pairs(select("D215", "fetalEcho"), select("D215", "fetalDoppler"))
+    yield notice_id("D215", 15), sim, pairs(select("D215", "stressEcho"), base["D211"])
+    yield "primary/D215/note/6", inc, product(select("D215", "intravascularUltrasound"), base["D324"])
+    yield notice_id("D236", 1), inc, product(base["D236"], base["D235"])
+    yield notice_id("D240", 1), inc, product(select("D240", "tensilon"), base["D264"])
+    yield notice_id("D273", 1), sim, pairs(base["D257"], base["D273"])
+    yield notice_id("D296-2", "unnumbered"), sim, pairs(base["D296-2"], base["D298"])
+    yield notice_id("D311-2", "unnumbered"), sim, pairs(base["D311"], base["D311-2"])
+    yield note_id("D318"), inc, product(base["D318"], base["D317"] + base["D317-2"])
+    for ref in ("primary/D310/note/1", notice_id("D310", 3)):
+        yield ref, sim, combinations(sorted(base["D310"]), 2)
+    yield notice_id("D313", 3), sim, pairs(select("D313", "colonCapsule"), base["D313"])
+    for d, n, k in (("D310", 5, 2), ("D313", 7, 4)):
+        yield notice_id(d, n), inc, product(notes(d, k), base["D308"])
+    for d, ref in COLLECTION.items():
+        parents = select(d, "ischemia") if d == "D240" else base[d]
+        yield ref, inc, product(parents, peers("D400"))
+    yield notice_id("D231", 4), "exclusion_day", pairs(base["D231"], peers("D007", "glucose"))
+    yield notice_id("D231-2", 4), inc, product(base["D231-2"], peers("D007", "glucose"))
+    yield notice_id("D296-3", 4), "exclusion_day", pairs(notes("D296-3", 0),
+        peers("D000", "rapidAddition", "emergencyAddition"))
+    yield notice_id("D296-3", 5), sim, pairs(base["D296-3"], [
+        c for c in peers("D012") if specimen[c]["item"].endswith(".influenzaAntigen")])
+    for c in base["D287"]:
+        p = mapped[c]
+        yield f"primary/D287/item/{p['number']}", "frequency", [(c,)]
+        if p["item"] == "gh":
+            yield "primary/D287/item/1/note", "frequency", [(c,)]
+    for d, ref in (
+            ("D217", note_id("D217")), ("D217", notice_id("D217", 1)),
+            ("D219", notice_id("D219", 2)), ("D219", "primary/D219/heading"),
+            ("D231", notice_id("D231", 3)), ("D231-2", "primary/D231-2/heading"),
+            ("D235-2", "primary/D235-2/heading"), ("D239-4", notice_id("D239-4", 1)),
+            ("D239-2", notice_id("D239-2", "unnumbered")), ("D254", "primary/D254/heading"),
+            ("D260", notice_id("D260", "unnumbered")), ("D263-2", note_id("D263-2")),
+            ("D270-2", notice_id("D270-2", 2)), ("D274-2", notice_id("D274-2", "unnumbered")),
+            ("D282-4", note_id("D282-4")), ("D282-4", notice_id("D282-4", "unnumbered")),
+            ("D291-2", "primary/D291-2/note/1"), ("D298", "primary/D298/heading"),
+            ("D215-2", notice_id("D215-2", "unnumbered")), ("D215-3", notice_id("D215-3", 1)),
+            ("D223-2", notice_id("D223-2", 1)), ("D265-2", notice_id("D265-2", 2))):
+        yield ref, "frequency", product(base[d])
+    for d, number, n in (("D239", 3, None), ("D239", 4, None), ("D250", 1, None), ("D250", 2, None),
+                         ("D291", 1, None), ("D291", 2, None), ("D236-2", 2, 2),
+                         ("D244", 4, 6), ("D244", 5, 7), ("D222", 1, 1), ("D239", 1, 1),
+                         ("D239", 2, 2)):
+        ref = notice_id(d, n) if n else f"primary/{d}/item/{number}"
+        yield ref, "frequency", [(c,) for c in base[d] if mapped[c].get("number") == number
+                                 and mapped[c]["item"] != "tinnitus"]
+    for d, n, item in (("D207", 2, "flapBloodFlow"), ("D215", 7, "tomographyHomeVisit"),
+                       ("D244", 5, "simple"), ("D285", 11, "screening"),
+                       ("D258-3", 1, "macular"), ("D258-3", 2, "fullField")):
+        yield notice_id(d, n), "frequency", product(select(d, item))
+    for n in (1, 2, 3):
+        yield notice_id("D258-2", n), "frequency", product(base["D258-2"])
+
+
+    # 回数、同一実施内の上限、部位・方式のまとめ。ヒットは単位の一致を保証しない。
+    for d, ref in (
+        ("D209", notice_id("D209", 1)), ("D211", "primary/D211/note/1"),
+        ("D213", notice_id("D213", "unnumbered")), ("D225", note_id("D225")),
+        ("D226", note_id("D226")), ("D230", "primary/D230/note/2"), ("D230", notice_id("D230", 2)),
+        ("D256", notice_id("D256", 1)), ("D256-3", notice_id("D256-3", "unnumbered")),
+        ("D257", notice_id("D257", 1)), ("D258", notice_id("D258", "unnumbered")),
+        ("D259", notice_id("D259", 1)), ("D261", notice_id("D261", 2)), ("D262", notice_id("D262", 1)),
+        ("D264", notice_id("D264", 1)), ("D290", notice_id("D290", "unnumbered")),
+        ("D292", "primary/D292/note/2"), ("D292", "primary/D292/note/3"),
+        ("D293", note_id("D293")), ("D217", "clarification/r08-05/question/15"),
+        ("D235", notice_id("D235", 2))):
+        yield ref, "frequency", product(base[d])
+    for n in (4, 6):
+        yield notice_id("D291", n), "frequency", [(c,) for c in base["D291"]
+                                                   if mapped[c].get("site_rule") == n]
+    for d, num, ref in (("D235", 1, "primary/D235/note/1"), ("D250", 0, note_id("D250")),
+                        ("D216", 0, note_id("D216")), ("D238", 3, notice_id("D238", 2)),
+                        ("D261", 0, notice_id("D261", 4))):
+        yield ref, "frequency", [(c,) for c in notes(d, num) if d != "D250" or mapped[c]["item"] == "load"]
+    yield notice_id("D238", 1), "frequency", product(select("D238", "1"))
+    yield "primary/D207/item/3/note/2", "frequency", product(select("D207", "cardiacOutput"))
+    yield "primary/D207/item/4", "frequency", product(select("D207", "endothelialFunction"))
+    yield notice_id("D220", 7), "frequency", product(base["D220"])
+    for ref in ("primary/D214/note/1", notice_id("D214", 2), notice_id("D214", 3)):
+        yield ref, "frequency", [(c,) for c in base["D214"] if mapped[c]["item"].startswith("wave")]
+    for d in ("D205", "D238", "D241", "D294"):
+        yield "notice/ch2-part3-section3/general/1", "frequency", product(base[d])
+    for d in ("D200", "D201", "D202", "D203"):
+        yield "notice/ch2-part3-section3-subsection1/general/2/2/c", "frequency", product(base[d])
+    yield notice_id("D289", 1), inc, product(select("D289", "gastric"), peers("D400"))
+    yield notice_id("D215", 19) + "+" + notice_id("D215", "19/i"), inc, product(
+        base["D206"], select("D215", "intravascularUltrasound"))
+    yield notice_id("D261", 3), sim, pairs(base["D261"], base["D263"])
+    yield notice_id("D256", 7), sim, pairs(select("D256", "analog"), select("D256", "digital"))
+    yield notice_id("D215", 2), sim, [(x, y) for x, y in combinations(sorted(base["D215"]), 2)
+                                      if mapped[x]["item"] != mapped[y]["item"]]
+    for n in (12, 13):
+        yield notice_id("D215", n), sim, pairs(select("D215", "mMode"), [
+            c for c in base["D215"] if mapped[c].get("number") == 2])
+    yield notice_id("D313", 2), sim, pairs(select("D313", "colonCapsule"), base["D313"])
+    eyes = [c for d, codes in base.items() if "D255" <= d < "D282-3" for c in codes]
+    for ref in ("primary/ch2-part3-section3-subsection7/general/1", notice_id("D282-3", 1),
+                notice_id("D282-3", 2)):
+        yield ref, month, pairs(eyes, base["D282-3"])
+    for ref in ("primary/ch2-part3-section3-subsection7/general/2",
+                "notice/ch2-part3-section3-subsection7/general/unnumbered"):
+        yield ref, "frequency", [(c,) for c in eyes if mapped[c].get("myopia")]
+
+
+def reverse_cases(mapped, tables, specimen=None, origins=None):
     """表の有無に依存せず、確認した条項から期待する端点を生成する。"""
     base = defaultdict(list)
     for code, p in mapped.items():
         if p["kind"] == "base":
             base[p["division"]].append(code)
+    specimen = specimen or {}
     children = base["D200"] + base["D208"]
     monitors = [c for d, codes in base.items() if "D220" <= d <= "D223-2" for c in codes]
     searches = [
@@ -409,10 +978,70 @@ def reverse_cases(mapped, tables):
     eyes = [c for d, codes in base.items() if "D255" <= d < "D282-3" for c in codes]
     searches.append(("notice/D282-3/paragraph/5", "exclusion_month",
                      [tuple(sorted(pair)) for pair in product(eyes, base["D282-3"])]))
+    for (left, right), source in MAIN_SIMULTANEOUS.items():
+        if left == right:
+            pairs = [(x, y) for x, y in combinations(sorted(base[left]), 2)
+                     if mapped[x]["item"] != mapped[y]["item"]]
+        else:
+            pairs = [tuple(sorted((x, y))) for x, y in product(base[left], base[right])
+                     if left != "D286" or mapped[x].get("renal")]
+        searches.append((notice_id(*source), "exclusion_simultaneous", pairs))
+    searches.append((notice_id("D318", "unnumbered"), "inclusion",
+                     product(base["D318"], base["D317"] + base["D317-2"])))
+    searches.append((notice_id("D247", "unnumbered"), "exclusion_month",
+                     combinations(sorted(c for c in base["D247"] if mapped[c]["item"] in ("spontaneous", "evoked")), 2)))
+    searches.append((notice_id("D237", 6), "exclusion_month",
+                     combinations(sorted(c for c in base["D237"] if mapped[c]["item"] in SLEEP), 2)))
+    searches.append(("primary/D215/note/4", "exclusion_simultaneous", combinations(sorted(
+        c for c in base["D215"] if mapped[c]["item"] in ("continuousCerebralDoppler", "mappingCerebralDoppler")), 2)))
+    for (left, right), refs in LIVER.items():
+        for ref in refs:
+            searches.append((ref, "exclusion_simultaneous",
+                             [tuple(sorted(pair)) for pair in product(base[left], base[right])]))
+    for ref in ENG:
+        searches.append((ref, "exclusion_simultaneous",
+                         [tuple(sorted((x, y))) for x in base["D250"] if mapped[x]["item"] in ("dish", "otherEng")
+                          for y in base["D278"]]))
+    searches.append(("notice/D256/paragraph/2", "exclusion_simultaneous",
+                     [(x, y) for x, y in combinations(sorted(base["D256"]), 2)
+                      if mapped[x]["number"] != mapped[y]["number"]]))
+    units = defaultdict(set)
+    for c, p in mapped.items():
+        for unit, _, ref, _, _ in frequency_rules(p):
+            units[ref, c].add(unit)
+    for ref, c in units:
+        searches.append((ref, "frequency", [(c,)]))
+    for d, refs in CATHETER.items():
+        for ref in refs:
+            if ref != "primary/D215/note/5":
+                parents = [c for c in base[d] if d != "D215" or mapped[c]["item"] == "intravascularUltrasound"]
+                searches.append((ref, "inclusion", product(parents, base["D220"])))
+    for d in EYE_CHILDREN:
+        children = [c for c, point in mapped.items() if point["kind"] == "base" and eye_child(d, point)]
+        searches.append((f"primary/{d}/note/unnumbered/1", "inclusion", product(base[d], children)))
+    searches.append(("primary/D241/note/unnumbered/1", "exclusion_month", combinations(sorted(base["D241"]), 2)))
+    searches.append(("primary/D265-2/note/unnumbered/1", "exclusion_month",
+                     [tuple(sorted(pair)) for pair in product(base["D265-2"], base["D265"])]))
+    searches.append(("notice/D239-3/paragraph/3", "exclusion_simultaneous",
+                     [tuple(sorted(pair)) for pair in product(base["D239-3"], base["D250"] + base["D255"])]))
+    addons = sorted(c for c, p in mapped.items() if monthly_addition(p))
+    searches.append((ADD_MONTH, "exclusion_month", combinations(addons, 2)))
+    searches.append(("primary/D292/note/1", "exclusion_simultaneous",
+                     combinations(sorted(base["D292"] + base["D293"]), 2)))
+    auditory = [c for c in base["D236"] if mapped[c]["item"] == "auditory"]
+    steady = [c for c in base["D236"] if mapped[c]["item"] == "steady"]
+    searches.append(("primary/D236/item/3/note", "exclusion_simultaneous", combinations(sorted(auditory), 2)))
+    searches.append(("notice/D236/paragraph/2", "exclusion_simultaneous",
+                     [tuple(sorted(pair)) for pair in product(auditory, steady)]))
+    searches.extend(further_searches(mapped, base, specimen))
+    # 由来だけを確認した準用は単価対応の集合へ入れない。
+    origins = origins or {}
+    for c, ref in origins.items():
+        searches.append((ref, "frequency", [(c,)]))
     hits = defaultdict(list)
     for table in tables:
         for i, row in enumerate(tables[table], 1):
-            if all(c in mapped for c in row["codes"]):
+            if all(c in mapped or c in origins or specimen.get(c) for c in row["codes"]):
                 pair = tuple(row["codes"])
                 if table.startswith("exclusion"):
                     pair = tuple(sorted(pair))
@@ -421,16 +1050,52 @@ def reverse_cases(mapped, tables):
     for ref, table, pairs in searches:
         for pair in pairs:
             found = hits[table, pair]
+            if table == "frequency" and (ref, pair[0]) in units:
+                found = [i for i in found if tables[table][i-1]["unit"] in units[ref, pair[0]]]
             if ref == "primary/D220/item/2":
                 found = [i for i in found if tables[table][i-1]["unit"] == "121"]
             if ref in ("notice/D237/paragraph/1", "notice/D237/paragraph/2"):
                 found = [i for i in found if tables[table][i-1]["unit"] == "141"]
             reason = "対象表に対応行なし。個別の発動条件・収載意図未確認"
-            if ref == "notice/D282-3/paragraph/5":
+            if table == "frequency":
+                reason = "当該検査の回数行なし。履歴単位・収載意図未確認"
+            if ref in (notice_id("D257", 3), notice_id("D273", 3)):
+                reason = "再検査1回。準用と近視薬条件・収載意図未確認"
+            if ref == notice_id("D206", 5):
+                reason = "左右同時の加算共有。コード別回数への射影と収載意図未確認"
+            if ref == notice_id("D261", 3):
+                reason = "初回・処方・年齢・薬剤前後の適用と収載意図未確認"
+            if ref in ("primary/D240/item/3", "primary/D288/item/1"):
+                reason = "負荷の一環とした場合に包括。別の測定・収載意図未確認"
+            if ref == notice_id("D200", 2):
+                reason = "三項同時実施を固定した対。二項だけでは発動せず収載意図未確認"
+            if ref == notice_id("D211-2", 2):
+                reason = "負荷の一連に帰属する場合に限り包括。対応行なし、収載意図未確認"
+            if ref == notice_id("D237-2", 3):
+                reason = "併施時の主検査選択。適格な同時実施の成立と収載意図未確認"
+            if ref == notice_id("D258-3", 3):
+                reason = "併施時の主検査選択。両方式の適格性と収載意図未確認"
+            if ref == notice_id("D236", 1):
+                reason = "同時記録を仮定すると脳波の別算定不可。収載意図未確認"
+            if any(mapped.get(c, {}).get("myopia") for c in pair):
+                reason = "近視進行抑制薬関連端点の適格性・併施条件と収載意図未確認"
+            if ref in (ADD_MONTH, "primary/D206/note/7"):
+                reason = "主加算の患者共有月枠。別表の同時背反では月全体を確認できない。収載意図未確認"
+            if ref == "notice/D239-3/paragraph/3":
+                reason = "一連の眼振・眼底検査への該当と特例・収載意図未確認"
+            if ref in (notice_id("D215", 2), notice_id("D215", 12), notice_id("D215", 13)):
+                reason = "部位、同時併用、読替対象の確定と収載意図未確認"
+            if ref == notice_id("D310", 5):
+                reason = "留置術加算と胃内視鏡の包括を検索。適用場面、代替表現と収載意図未確認"
+            if ref.startswith("notice/D215/paragraph/19+notice/D215/paragraph/19/i"):
+                reason = "左右カテーテルの併施条件と本体・加算の区別、収載意図未確認"
+            if ref in ("primary/ch2-part3-section3-subsection7/general/1", notice_id("D282-3", 1),
+                       notice_id("D282-3", 2), "notice/D282-3/paragraph/5"):
                 reason = "受診目的・例外と月単位の対応未確認。収載意図未確認"
             if ref.startswith("notice/D237/") and table == "exclusion_simultaneous":
                 reason = "同時・両本体適格を仮定した併算定禁止に対応行なし。収載意図未確認"
             result.append(dict(clause=ref, codes=pair, table=table, lines=found,
+                               projection="準用由来" if pair[0] in origins else "直接対応",
                                status="判定は行別報告参照" if found else UNKNOWN,
                                reason="" if found else reason))
     return result
@@ -457,6 +1122,17 @@ def main():
             method_name, = [name for name in MONITORS if r.name.startswith(name)]
             p = dict(p, method=method_name)
         stats["mapping"][method] += 1
+        if p and r.division == "D291":
+            if r.name.startswith("皮内反応"):
+                p = dict(p, site_rule=4)
+            if r.name.startswith(("薬物光線", "ＭＥＤ")):
+                p = dict(p, site_rule=6)
+        if p and r.division == "D286":
+            p = dict(p, renal=r.name.startswith("腎"))
+        if p and "近視進行抑制薬" in r.name:
+            p = dict(p, myopia=True)
+        if p and r.division == "D231-2":
+            p = dict(p, clinic="診療所" in r.name)
         report[c] = dict(master=asdict(r), method=method, point=p)
         if method == "準用の由来":
             source = origin(r)
@@ -504,6 +1180,12 @@ def main():
     index = defaultdict(Counter)
     confirmed = defaultdict(list)
     scope = {c: section(r) for c, r in records.items()}
+    names_file = LOCAL / "inventory/specimen-reviewed-names.json"
+    reviewed_names = {(r["division"], r["number"]): {
+        normalized_name(n): i for n, i in r["names"].items()}
+        for r in (read_index(names_file.name) if names_file.exists() else [])}
+    specimen = {c: correspondence(records[c], points, reviewed_names)[0]
+                for c in records if scope.get(c) in ("第1節", "第4節")}
     endpoints = set()
     groups = defaultdict(list)
     for table, rows in tables.items():
@@ -523,17 +1205,85 @@ def main():
                 label, refs, reason = OUTSIDE, (), "マスター第13欄入院のみ"
                 if any(c in bio and bio[c].division == "D291-3" for c in codes):
                     refs = ("notice/D291-3/paragraph/1",)
+            elif peer in ("第1節", "第4節"):
+                label, refs, reason = cross_section(table, row, [records[c].division for c in codes],
+                                                    [mapped.get(c) or specimen.get(c) for c in codes])
             else:
                 label, refs, reason = assess(table, row, [mapped.get(c) for c in codes])
+            if table == "frequency":
+                m = bio[codes[0]]
+                comparison = "上限欄0" if not m.max_count else (
+                    "数値同じ" if m.max_count == row["limit"] else "数値異なる")
+                row["master_cap"] = dict(count=m.max_count, handling=m.max_count_handling,
+                                         comparison=comparison)
+                stats["frequency/master"][comparison] += 1
             issue = None
             if label == UNKNOWN:
                 if peer == "節内" and table == "exclusion_month" and any(
                         bio[c].division == "D282-3" for c in codes):
                     refs = ("notice/D282-3/paragraph/5",)
-                    reason = "受診目的・例外と特例の対応、同月への拡張未確認"
+                    preferred = (bio[codes[int(row["direction"]) - 1]].division
+                                 if row["direction"] in ("1", "2") else "指定なし")
+                    reason = f"優先{preferred}。例外時の採否反転と特例の対応、別目的受診への月内拡張未確認"
+                if peer == "節内" and table == "exclusion_simultaneous" and all(
+                        bio[c].division in RI for c in codes):
+                    refs = ("primary/D292/note/1", "primary/D292/note/2", "primary/D292/note/3",
+                            "primary/D293/note/unnumbered/1")
+                    reason = "同一RI・複数日一連と同時の関係、核種差と特例の発動条件未確認"
+                if peer == "節内" and table == "exclusion_simultaneous":
+                    ds = {bio[c].division for c in codes}
+                    if ds in ({"D239-3", "D250"}, {"D239-3", "D255"}):
+                        refs = ("notice/D239-3/paragraph/3",)
+                        reason = "眼振・眼底を一連で検査した場合の包括と同時・特例の対応未確認"
+                    if "D237" in ds:
+                        for c, other in (codes, codes[::-1]):
+                            p = mapped.get(c, {})
+                            if bio[c].division == "D237" and p.get("item") in SLEEP and bio[other].division in (
+                                    "D235", "D215", "D208", "D209", "D213"):
+                                refs = (f"notice/D237/paragraph/{SLEEP[p['item']]}",)
+                                reason = "準用・加算等の端点を本体の同時制限に含めるか未確認"
+                if peer == "節内" and table == "frequency":
+                    d = bio[codes[0]].division
+                    if d in ("D215-2", "D215-3"):
+                        n = "unnumbered" if d == "D215-2" else "1"
+                        refs = (f"notice/{d}/paragraph/{n}",)
+                        reason = "3月1回の原則と医学的必要性・記載要件に対する特例の対応未確認"
+                    if d in ("D255-2", "D265-2"):
+                        refs = (f"primary/{d}/note/unnumbered/1",)
+                        if d == "D265-2":
+                            refs += ("notice/D265-2/paragraph/2",)
+                        reason = "月1回と上限欄2。片側・術前後等と特例の対応未確認"
+                if peer == "節内" and table == "inclusion":
+                    parent, child = [bio[c].division for c in codes]
+                    if parent in CATHETER and child in ("D207", "D225", "D226", "D230") and (
+                            parent != "D215" or mapped.get(codes[0], {}).get("item") == "intravascularUltrasound"):
+                        refs = CATHETER[parent][:1]
+                        if child == "D207":
+                            reason = "単位未確定。心拍出量測定への帰属、挿入加算の範囲と同時との対応"
+                        else:
+                            reason = "脈圧測定・諸監視と個別圧測定の対応未確認。肺動脈圧は通知D230(3)(4)も要区別"
+                    if (parent, child) == ("D215", "D324"):
+                        refs = ("primary/D215/note/6",)
+                        reason = "単位未確定。同月と同時の差。逆方向の算定条件も要確認"
+                    if parent == "D200" and child in ("D200", "D201"):
+                        refs = ("notice/D200/paragraph/4",)
+                        reason = "単位未確定。左右別検査の構成部分と独立した同時実施の区別"
+                    if (parent, child) == ("D256-3", "D256"):
+                        refs = ("primary/D256-3/note/unnumbered/1", "primary/D256/note/2")
+                        reason = "広角加算の帰属未確認"
+                if peer == "節内" and table == "inclusion" and mapped.get(codes[0], {}).get("item") in ECHO:
+                    child = bio[codes[1]].division
+                    if child in ("D208", "D213", "D214"):
+                        refs = ("primary/D215/note/3", "notice/D215/paragraph/10")
+                        reason = "同時記録の列挙対象にこの方式・準用を含めるか未確認"
+                if peer == "節内" and not refs:
+                    candidate = (remaining_frequency(bio[codes[0]], row) if table == "frequency"
+                                 else remaining_pair(table, [bio[c] for c in codes]))
+                    if candidate:
+                        refs, reason = candidate
                 if row["special"]:
                     issue = "特例未確定"
-                elif not all(c in mapped for c in codes):
+                elif not all(c in mapped or specimen.get(c) for c in codes):
                     issue = "コード未対応"
                 elif reason.startswith("単位未確定"):
                     issue = "単位未確定"
@@ -561,22 +1311,38 @@ def main():
                                      ensure_ascii=False, separators=(",", ":")) + "\n")
         _write(OUT / (table + ".jsonl"), "".join(output))
     keys = ("table", "items", "unit", "limit", "direction", "special", "label", "issue", "refs", "reason")
-    save("groups.json", [dict(zip(keys, k), lines=v) for k, v in groups.items()])
+    grouped = []
+    for k, lines_in_group in groups.items():
+        group = dict(zip(keys, k), lines=lines_in_group)
+        group["locations"] = {ref: sorted(ids[ref]) for ref in group["refs"]}
+        if group["issue"] and not group["refs"]:
+            stats["未着手群"][group["table"]] += 1
+            stats["未着手件数"][group["table"]] += len(lines_in_group)
+        grouped.append(group)
+    save("groups.json", grouped)
     save("endpoints.json", {c: [r.division, r.in_out] for c, r in records.items()
                             if c in endpoints})
+    save("specimen-endpoints.json", {c: specimen[c] for c in sorted(endpoints & specimen.keys())})
     save("december.json", december(snapshot, lines))
-    cases = reverse_cases(mapped, tables)
+    origins = {c: r["origin"]["clause"] for c, r in report.items()
+               if r.get("origin", {}).get("clause") in (notice_id("D257", 3), notice_id("D273", 3))}
+    cases = reverse_cases(mapped, tables, specimen, origins)
     inventory = reverse(ledger, index, confirmed, notice, pages)
     for i, case in enumerate(cases, 1):
         inventory[case["clause"]].setdefault("searches", []).append(i)
-    for entry in inventory.values():
+    for key, entry in inventory.items():
         if "searches" in entry:
             stage = "端点検索あり"
+        elif key in SCREEN:
+            stage = SCREEN[key]
         elif "primary_candidates" in entry or "notice_candidates" in entry:
             stage = "語句候補のみ"
         else:
             stage = "未選別"
+        entry["stage"] = stage
         stats["reverse"][stage] += 1
+    stats["検索結果"].update("行あり" if x["lines"] else "対応行なし" for x in cases)
+    stats["対応行なし"].update(x["table"] for x in cases if not x["lines"])
     save("reverse-cases.json", cases)
     save("reverse.json", inventory)
     save("summary.json", stats)

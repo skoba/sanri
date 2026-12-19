@@ -4,7 +4,8 @@ from collections import defaultdict
 from types import SimpleNamespace
 import unittest
 
-from tools.audit_physiological import assess, identify, reverse_cases, MATCH, DIFF, UNKNOWN
+from tools.audit_physiological import (assess, identify, reverse_cases, cross_section,
+                                       MATCH, DIFF, UNKNOWN, SUSPECT)
 
 
 def point(d, item):
@@ -48,7 +49,8 @@ class PhysiologicalAudit(unittest.TestCase):
         self.assertEqual(assess("inclusion", row, [pair[0], None])[0], UNKNOWN)
         result = reverse_cases({"a": pair[0], "b": pair[1]},
                                dict(inclusion=[], exclusion_day=[], frequency=[]))
-        self.assertEqual([r["status"] for r in result], [UNKNOWN, UNKNOWN])
+        self.assertEqual([r["status"] for r in result if r["table"] == "inclusion"], [UNKNOWN, UNKNOWN])
+        self.assertEqual(len([r for r in result if r["table"] == "frequency"]), 2)
 
     def test_monitor_method_and_duration(self):
         a = dict(point("D220", "monitorFirst"), method="A")
@@ -58,6 +60,35 @@ class PhysiologicalAudit(unittest.TestCase):
         self.assertEqual(assess("exclusion_day", row, [a, dict(b, method="A")])[0], UNKNOWN)
         for unit, limit, label in [("121", 1, MATCH), ("131", 7, UNKNOWN)]:
             self.assertEqual(assess("frequency", dict(unit=unit, limit=limit, special=False), [a])[0], label)
+
+    def test_site_tiers_and_purpose_limit(self):
+        row = dict(unit="150", limit=21, special=False)
+        for item, expected in (("early", MATCH), ("late", UNKNOWN)):
+            self.assertEqual(assess("frequency", row, [point("D291", item)])[0], expected)
+        video = [point("D235-3", "video1")]
+        for unit, limit, expected in (("121", 1, MATCH), ("53", 15, DIFF), ("53", 5, UNKNOWN)):
+            self.assertEqual(assess("frequency", dict(row, unit=unit, limit=limit), video)[0], expected)
+
+    def test_camera_and_month_priority(self):
+        camera = dict(point("D256", "analog"), number=1)
+        parent = point("D256-2", "retina3d")
+        row = dict(unit="3", special=False)
+        self.assertEqual(assess("inclusion", row, [parent, camera])[0], MATCH)
+        self.assertEqual(assess("inclusion", row, [parent, dict(camera, number=2)])[0], UNKNOWN)
+        pair = [point("D265", "curvature"), point("D265-2", "shape")]
+        for direction, expected in (("2", MATCH), ("1", UNKNOWN), ("3", UNKNOWN)):
+            self.assertEqual(assess("exclusion_month", dict(row, direction=direction), pair)[0], expected)
+
+    def test_monthly_addition_and_reverse_unit(self):
+        points = [dict(point("D206", "synthetic"), kind="note", number=i) for i in (3, 6)]
+        row = dict(direction="3", special=False)
+        self.assertEqual(assess("exclusion_month", row, points)[0], DIFF)
+        self.assertEqual(assess("exclusion_month", dict(row, special=True), points)[0], UNKNOWN)
+        results = reverse_cases({"x": points[0]}, {"frequency": [dict(codes=["x"], unit="121")]})
+        by_clause = {r["clause"]: r for r in results}
+        monthly = by_clause["notice/D206/paragraph/6"]
+        self.assertEqual((monthly["status"], monthly["lines"]), (UNKNOWN, []))
+        self.assertEqual(by_clause["notice/D206/paragraph/5"]["lines"], [1])
 
     def test_pulmonary_side(self):
         row = dict(direction="3", special=False)
@@ -77,10 +108,45 @@ class PhysiologicalAudit(unittest.TestCase):
         self.assertEqual(assess(table, dict(row, special=True), [child, parent])[0], UNKNOWN)
         self.assertEqual(assess(table, dict(row, direction="1"), [child, parent])[0], UNKNOWN)
         self.assertEqual(assess("exclusion_day", row, [parent, child])[0], UNKNOWN)
-        self.assertEqual(assess(table, row, [parent, point("D237-2", "latency")])[0], UNKNOWN)
+        self.assertEqual(assess(table, row, [parent, point("D237-2", "latency")])[0], DIFF)
         self.assertEqual(assess(table, row, [parent, dict(child, kind="note")])[0], UNKNOWN)
         cases = reverse_cases({"a": child, "b": parent}, {table: [dict(codes=["b", "a"])]})
         self.assertEqual(cases[0]["lines"], [1])
+
+    def test_mixed_judgment_and_fetal_echo(self):
+        row = dict(direction="3", special=False)
+        pair = [point("D241", "emg"), point("D241", "other")]
+        self.assertEqual(assess("exclusion_month", row, pair)[0], SUSPECT)
+        self.assertEqual(assess("exclusion_month", dict(row, special=True), pair)[0], UNKNOWN)
+        fetal = [point("D215", "fetalDoppler"), point("D215", "fetalEcho")]
+        row["direction"] = "2"
+        self.assertEqual(assess("exclusion_simultaneous", row, fetal)[0], MATCH)
+        self.assertEqual(assess("exclusion_simultaneous", row, fetal[::-1])[0], UNKNOWN)
+
+    def test_renal_and_eye_reverse_boundaries(self):
+        mapped = {"a": point("D286", "clearance"), "b": dict(point("D286", "clearance"), renal=True),
+                  "c": point("D286-2", "inulin"), "d": point("D282-2", "card"),
+                  "e": point("D282-2", "card"), "f": point("D282-2", "preferential")}
+        cases = reverse_cases(mapped, {})
+        self.assertEqual({r["codes"] for r in cases if r["table"] == "exclusion_simultaneous"},
+                         {("b", "c"), ("d", "f"), ("e", "f")})
+
+    def test_biopsy_direction(self):
+        pair = [point("D302", "bronchus"), point("D415-3", "biopsy")]
+        for direction, expected in (("2", MATCH), ("3", SUSPECT), ("1", UNKNOWN)):
+            row = dict(direction=direction, special=False)
+            result = cross_section("exclusion_simultaneous", row, ["D302", "D415-3"], pair)
+            self.assertEqual(result[0], expected)
+        for points, special in (([pair[0], None], False), (pair, True)):
+            result = cross_section("exclusion_simultaneous", dict(direction="3", special=special),
+                                   ["D302", "D415-3"], points)
+            self.assertEqual(result[0], UNKNOWN)
+
+    def test_clinic_and_hospital(self):
+        for clinic, expected in ((True, MATCH), (False, UNKNOWN)):
+            point_data = dict(point("D231-2", "subcutaneousGlucose"), clinic=clinic)
+            row = dict(unit="146", limit=2, special=False)
+            self.assertEqual(assess("frequency", row, [point_data])[0], expected)
 
     def test_echo_and_shared_month(self):
         pair = [point("D215", "mMode"), point("D208", "ecg12Lead")]
