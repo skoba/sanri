@@ -12,6 +12,7 @@ private def walk : Walk :=
 
 private def evidence : Evidence :=
   { (default : Evidence) with
+    pulmonaryChoice := some .differentDayOrAbsent
     facility := ⟨some true, some true, some true, some true⟩, walk
     curveDrawnRecorded := true, leads := 12, unipolarLimbsAndChest := true
     exerciseOrDrug := true, recordMinutes := [480], portableLongRecording := true
@@ -121,6 +122,15 @@ example : amount (change .waveforms
     { evidence with load := true, priorLoadPoints := 80, loadLimitBase := some 80 }) = some 8000 := by decide
 example : rejected (change .waveforms
     { evidence with load := true, priorLoadPoints := 81, loadLimitBase := some 80 }) := by decide
+
+example : amount (change .rightHeartCatheter
+    { evidence with pulmonaryChoice := some .rightPrincipal }) = some 360000 := by decide
+example : rejected (change .rightHeartCatheter
+    { evidence with pulmonaryChoice := some .pressurePrincipal }) := by decide
+example : resolve (some (change .rightHeartCatheter
+    { evidence with pulmonaryChoice := none })) = none := by decide
+example : amount (change .leftHeartCatheter
+    { evidence with pulmonaryChoice := none }) = some 400000 := by decide
 
 private def nearInfrared (guideline : Bool) (branches : Nat) : Facts :=
   ⟨{ item := .rightHeartCatheter, catheter := { nearInfraredSpectroscopy := true } },

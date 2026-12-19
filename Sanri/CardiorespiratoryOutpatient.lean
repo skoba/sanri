@@ -112,7 +112,13 @@ inductive Pulse where
   | heartLiver | artery | vein | volume | finger | apex
   deriving DecidableEq
 
+/-- 同一患者のD230同日実施と、併施時の主検査。未確認は外側のnone。 -/
+inductive PulmonaryChoice where
+  | differentDayOrAbsent | rightPrincipal | pressurePrincipal
+  deriving DecidableEq
+
 structure Evidence where
+  pulmonaryChoice : Option PulmonaryChoice
   extras : List Extra
   facility : Facility
   walk : Walk
@@ -375,6 +381,9 @@ private def micro (e : Coronary) : Bool :=
     e.afterSpasmTest && e.microvascularDiagnosticAssessment
 
 def catheterChecks : List Check := [
+  paragraph "D230" "3" "416" fun f a =>
+    f.c.item != .rightHeartCatheter || !charged a ||
+      f.e.pulmonaryChoice.any (· != .pressurePrincipal),
   body "D206/note/1" "194" fun f a => !isCardiacCatheter f.c.item ||
     a.ageAdditionHundredths == a.baseHundredths *
       (if f.c.newborn then 3 else if f.c.completedYears < 3 then 1 else 0),
@@ -635,7 +644,8 @@ theorem determines {f : Facts} {a : Assessment} (h : evaluate f = .accepted a) :
 def confirmed (input : Option Facts) : Option Facts := do
   let f ← input
   let ok ← facilityOK f
-  if waves f.c.item && f.e.load && f.e.loadLimitBase.isNone then none
+  if f.c.item == .rightHeartCatheter && f.e.pulmonaryChoice.isNone then none
+  else if waves f.c.item && f.e.load && f.e.loadLimitBase.isNone then none
   else if isCardiacCatheter f.c.item &&
     (currentExclusiveTests f.c.catheter ++ f.c.catheter.performedEarlierThisMonth).eraseDups.length >= 2 &&
     f.c.catheter.principal.isNone then none
