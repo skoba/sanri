@@ -214,3 +214,79 @@ primary/D314/heading primary/D315/heading primary/D316/heading primary/D317-2/he
 primary/D317/heading primary/D318/heading primary/D319/heading primary/D320/heading primary/D321/heading
 primary/D322/heading primary/D323/heading primary/D324/heading primary/D325/heading
 """.split(), "単価・見出し"))
+
+
+# 前回の端点未展開分。対象の語とコード未確定の理由を分けて保持する。
+BIOCHEM = "notice/D287/paragraph/2"
+SCOPE_BIOPSY = "notice/ch2-part3-section3-subsection12/general/12"
+ENDPOINT_REVIEW = {
+    BIOCHEM: "D008項6・10・12・37のうち項1イ〜ホの負荷前後測定に限定。他の測定は帰属未確定",
+    SCOPE_BIOPSY: "アのD414について生検を伴う消化管ファイバー本体に限定。検査回と臓器数の接続は未確認。イは近接連続、ウ・エはE000〜002、オは他院写真",
+    "primary/ch2-part3/general/5": "左右の器官・片側例外と同一実施の識別が必要。コード対だけで左右を確定できない",
+    "notice/ch2-part3/general/14": "同一項目で方法だけが違う実施群と主たる方法が未同定",
+    "notice/D313/paragraph/7": "D308本体は対応。D313注4の加算端点未対応。D310注2との共用は未確認",
+    "notice/ch2-part3-section3-subsection1/general/2/2/a": "実測からの算出値と独立実測の識別が必要",
+    "notice/ch2-part3-section3-subsection1/general/3": "肺活量計単独の測定端点未対応",
+    "notice/ch2-part3/general/3": "電子媒体の保存費に独立端点未同定",
+    "notice/ch2-part3/general/12": "複数結果からの計算と独立測定の区別が必要",
+    "notice/D215/paragraph/19+notice/D215/paragraph/19/a": "縫合の構成費用。独立手技との対応未確定",
+}
+
+
+def _record(reason, paths):
+    for path in paths.split():
+        d, n = path.split(":")
+        key = (f"primary/{d[1:]}/{n}" if d.startswith("P") else
+               f"notice/ch2-part3-section3-subsection12/general/{n}" if d == "scope" else
+               f"notice/{d}/paragraph/{n}")
+        if key not in SCREEN or key in ENDPOINT_REVIEW:
+            raise ValueError(key)
+        ENDPOINT_REVIEW[key] = reason
+
+
+_record("換気量・曲線・計算値の構成部分に独立端点未同定", "D200:1 D200:3 PD200:item/1 PD200:item/2")
+_record("動肺・静肺の内訳に独立端点未同定", "D201:unnumbered")
+_record("ガス・薬剤・試験食・ヨード等の構成費用。D500は価格式で品目端点未対応",
+        "D204:unnumbered D225-4:3 D291-2:3 D306:2")
+_record("再生・解析に独立端点未同定", "D210-3:2 D210:1 PD210-3:note/3 PD210:note/1")
+_record("記録媒体・記録費に独立端点未同定", "D215:5 PD215:heading PD216:heading")
+_record("陣痛曲線・胎児記録の構成部分に独立端点未同定", "D218:unnumbered")
+_record("同時観察した呼吸曲線に独立端点未同定", "D220:3 PD220:note/2")
+_record("穿刺部の処置・材料の個別コード未同定。D600は価格式のみ",
+        "D227:unnumbered D225:2 D226:1 D230:5 D231-2:6 D231:5")
+_record("機器・電極等の構成費用。材料品目未対応", "D234:2")
+_record("耳鏡・可動性検査は実施要件。別算定制限への射影未確定", "D246:unnumbered")
+_record("相手側未形式化（第6部第1節第1款、関連注射）", "D253:2 scope:11")
+_record("基本診療料の個別区分と内包行為のコード未確定", "D259:2 D285:14")
+_record("眼鏡検査の構成部分に独立端点未同定", "D263:unnumbered")
+_record("注射手技・分泌液測定・誘発試験の個別端点未対応", "D289:3")
+_record("一連の観察範囲。部分観察を独立検査に対応付けられない",
+        "D317-2:4 D317:4 D319:unnumbered")
+_record("検査数から除く信号。独立したD208との排他を導けない", "PD214:note/2")
+_record("挿入手技・透視の個別端点未対応", "PD225:heading")
+_record("構成負荷・眼筋力テストに独立端点未同定", "PD235:heading PD240:item/1")
+_record("相手側未形式化（第4部血管造影等の画像診断との関係）", "D206:1 D325:1")
+_record("相手側未形式化（縫合、個別区分未確定）", "D206:2 D325:2")
+_record("相手側未形式化（E200-2との関係）", "D206:3")
+_record("D600価格式と注4の材料品目との対応なし", "D206:4")
+_record("相手側未形式化（心筋シンチグラフィー、個別区分未確定）", "D215:20")
+_record("相手側未形式化（E001・E002との選択、E400は別）", "D217:6")
+_record("相手側未形式化（J045）", "D220:8 PD220:note/3 PD223:note/unnumbered/1 PD225-2:note/unnumbered/1")
+_record("相手側未形式化（C103・関連材料加算）", "D223-2:2 D223:2")
+_record("相手側未形式化（L007・L008）", "D223:1 D224:2")
+_record("相手側未形式化（G005-2）", "D226:2")
+_record("相手側未形式化（浮遊耳石置換法、個別区分未確認）", "D250:5")
+_record("印刷フィルム費の端点未対応", "D256:4")
+_record("相手側未形式化（A000注9・A001注7との関係）", "D282-3:3 PD282-3:note/2")
+_record("相手側未形式化（A000・A001との履歴関係）", "D282-3:4 PD282-3:note/3")
+_record("過敏性検査の目的・投薬先と手技の個別区分未確定", "D291:5")
+_record("改正0529第2号の同時解析費に独立端点未同定", "D296-3:6")
+_record("相手側未形式化（人工気腹術、個別区分未確認）", "D314:1")
+_record("D500は価格式のみ。灌流液・麻酔薬、注入手技の個別端点未対応", "D320:unnumbered scope:9")
+_record("相手側未形式化（第9・10部の同時処置・手術）", "scope:10")
+_record("色素代の品目端点未対応。準用加算と費用を区別", "scope:13")
+_record("相手側未形式化（造影剤注入・麻酔、L008例外）", "PD215:note/1")
+_record("相手側未形式化（L008）", "PD220:note/4")
+_record("相手側未形式化（K202）", "PD277-2:note/unnumbered/1")
+_record("相手側未形式化（第5・6・9部、関連行為の範囲未確定）", "PD291-2:note/2")
+_record("諸監視の対象区分と注入・画像診断の手技端点未確定", "PD308:note/1")

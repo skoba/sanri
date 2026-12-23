@@ -10,7 +10,9 @@ from .fee_ledger import load_lean, primary_key, read_index
 from .r08_inventory import compact, notice_spans, numbered_lines
 from .pdf_sources import LOCAL, PRIMARY_SOURCE, NOTICE_SOURCE, NOTICE_PDF
 from .local_pdf import verified_pdf_pages
-from .physiological_screen import SCREEN
+from .physiological_screen import BIOCHEM, ENDPOINT_REVIEW, SCOPE_BIOPSY, SCREEN
+from .physiological_attributes import review
+from .physiological_recheck import MONTH_SCOPE, recheck
 from .procedure_master import load_registered, require, _write
 
 OUT = LOCAL / "audits" / "physiological"
@@ -79,42 +81,6 @@ def identify(r, points):
 
 def cap(p):
     return 2 if p["item"] == "gh" else 1
-
-
-def attributes(r, p, records):
-    # 比較しない欄も原値を master に保存。年齢は通則の通常本体だけ。
-    d = p["division"]
-    result = dict.fromkeys(["age", "facility", "count", "handling", "bundle"], UNKNOWN)
-    result["outpatient"] = MATCH if r.in_out in ("0", "2") else UNKNOWN
-    if p["kind"] == "base" and d not in {
-        "D205", "D206", "D220", "D222", "D222-2", "D228", "D229", "D238",
-        "D241", "D261", "D294", "D296-3", "D325",
-    }:
-        expected = [("00", "AA", 100), ("AA", "03", 70)]
-        if d[:4] <= "D242" or d in {"D306", "D308", "D310", "D312", "D313", "D317"}:
-            expected.append(("03", "06", 40))
-        actual = []
-        for lo, hi, code in r.age_additions:
-            if code:
-                target = records.get(str(code))
-                if target and target.point_kind == "5":
-                    actual.append((lo, hi, target.points))
-                else:
-                    actual.append(None)
-        if expected == actual:
-            result["age"] = MATCH
-    if d == "D258-3" and any(r.facility_codes):
-        result["facility"] = "施設指定あり（注、203頁。適合・届出は別）"
-    if d in WALK and any(r.facility_codes):
-        result["facility"] = "施設指定あり（注1、196頁。適合・届出は別）"
-    if d in WALK and r.max_count == 4:
-        result["count"] = "数字のみ一致（共有年枠とは別）"
-    if d in WALK or d == "D287":
-        result["handling"] = "確認" if r.max_count_handling == "0" else "上限による算定"
-    if d == "D287":
-        if r.max_count == cap(p):
-            result["count"] = "上限数一致（通知(1)、436頁）"
-    return result
 
 
 WALK = ("D211-3", "D211-4")
@@ -329,6 +295,9 @@ def last_pairs(table, row, points):
     d, e = a["division"], b["division"]
     pair = tuple(sorted((d, e)))
     if table == "inclusion" and row["unit"] == "3":
+        if (d, e) == ("D215", "D324") and a["kind"] == b["kind"] == "base" and (
+                a["item"], b["item"]) == ("intravascularUltrasound", "vessel"):
+            return DIFF, (MONTH_SCOPE,), "同一患者の同時は同月に含まれるが、同月別日の禁止はこの行に射影されない"
         if d == "D318" and e in ("D317", "D317-2"):
             return MATCH, (notice_id(d, "unnumbered"),), "同時、内視鏡本体の別算定なし"
         if d == "D240" and a["item"] == "tensilon" and e == "D264":
@@ -788,6 +757,13 @@ def further_searches(mapped, base, specimen):
         return sorted({tuple(sorted((x, y))) for x in left for y in right if x != y})
 
     sim, inc, month = "exclusion_simultaneous", "inclusion", "exclusion_month"
+    # D287項1イ〜ホの測定を当該負荷の前後に固定した部分集合。
+    for item, assays in (("gh", ["growthHormone"]), ("gonado", ["lh", "fsh"]),
+                         ("tsh", ["tsh"]), ("prl", ["prolactin"]), ("acth", ["acth"])):
+        yield BIOCHEM, inc, product(select("D287", item), peers("D008", *assays))
+    # 内視鏡共通(12)アの別算定と逆向きの包括があるかを探索。
+    fiber = base["D306"] + base["D308"] + base["D312"] + select("D313", "sigmoid", "transverse", "ascending")
+    yield SCOPE_BIOPSY, inc, product(fiber, peers("D414"))
     yield "primary/D240/item/3", inc, product(select("D240", "ischemia"), peers("D007", "organicAcid/lactate"))
     yield notice_id("D240", 3), inc, product(select("D240", "ischemia"), peers("D007", "potassium", "organicAcid/lactate"))
     yield "primary/D288/item/1", inc, product(select("D288", "glucose"), peers("D007", "glucose"))
@@ -1067,6 +1043,10 @@ def reverse_cases(mapped, tables, specimen=None, origins=None):
                 reason = "初回・処方・年齢・薬剤前後の適用と収載意図未確認"
             if ref in ("primary/D240/item/3", "primary/D288/item/1"):
                 reason = "負荷の一環とした場合に包括。別の測定・収載意図未確認"
+            if ref == BIOCHEM:
+                reason = "負荷前後に帰属する測定のみ。包括の収載意図未確認"
+            if ref == SCOPE_BIOPSY:
+                reason = "別算定を妨げる包括を検索。行なしから別算定や臓器数を導かない"
             if ref == notice_id("D200", 2):
                 reason = "三項同時実施を固定した対。二項だけでは発動せず収載意図未確認"
             if ref == notice_id("D211-2", 2):
@@ -1148,7 +1128,7 @@ def main():
             stats["origin"]["由来確認" if source else UNKNOWN] += 1
         if p:
             mapped[c] = p
-            report[c]["attributes"] = attributes(r, p, records)
+            report[c]["attributes"] = {"outpatient": MATCH if r.in_out in ("0", "2") else UNKNOWN}
             for field, label in report[c]["attributes"].items():
                 stats[field][label] += 1
             stats["master_count"][f"{r.max_count}/{r.max_count_handling}"] += 1
@@ -1173,7 +1153,7 @@ def main():
         entry = row["rows"][0]
         lines["auxiliary"].add(entry["line"])
         report[row["codes"][0]]["auxiliary"] = entry
-    save("mapping.json", report)
+    frequencies = defaultdict(list)
     ids = defaultdict(set)
     for r in ledger["rules"]:
         ids[r["id"]].add(r["location"])
@@ -1306,10 +1286,22 @@ def main():
             detail = (row.get("unit"), row.get("limit"), row.get("direction"), row["special"])
             stats[table + "/unit-limit-direction-special"][str(detail)] += 1
             stats[table + "/" + peer][label] += 1
+            if table == "frequency":
+                frequencies[codes[0]].append(dict(
+                    unit=row["unit"], limit=row["limit"], special=row["special"],
+                    label=label, reason=reason, clauses={ref: sorted(ids[ref]) for ref in refs},
+                    lines=[x["line"] for x in row["rows"]]))
             output.append(json.dumps(dict(row, peer=peer, issue=issue, label=label, reason=reason,
                                           clauses={ref: sorted(ids[ref]) for ref in refs}),
                                      ensure_ascii=False, separators=(",", ":")) + "\n")
         _write(OUT / (table + ".jsonl"), "".join(output))
+    fee = read_index("fee-index.json")["rows"]
+    primary_pages = {a["code"]: [a["page"], b["page"]] for a, b in zip(fee, fee[1:])}
+    review(report, records, frequencies, ids, primary_pages)
+    for field in ("age", "facility", "count", "handling"):
+        stats[field] = Counter(report[c]["attributes"][field] for c in mapped)
+        stats[field + "/reason"] = Counter(report[c]["attribute_review"][field]["reason"] for c in mapped)
+    save("mapping.json", report)
     keys = ("table", "items", "unit", "limit", "direction", "special", "label", "issue", "refs", "reason")
     grouped = []
     for k, lines_in_group in groups.items():
@@ -1320,6 +1312,7 @@ def main():
             stats["未着手件数"][group["table"]] += len(lines_in_group)
         grouped.append(group)
     save("groups.json", grouped)
+    save("recheck.json", recheck(grouped, pages, notice, DAY))
     save("endpoints.json", {c: [r.division, r.in_out] for c, r in records.items()
                             if c in endpoints})
     save("specimen-endpoints.json", {c: specimen[c] for c in sorted(endpoints & specimen.keys())})
@@ -1339,6 +1332,8 @@ def main():
             stage = "語句候補のみ"
         else:
             stage = "未選別"
+        if key in ENDPOINT_REVIEW:
+            entry["endpoint_review"] = ENDPOINT_REVIEW[key]
         entry["stage"] = stage
         stats["reverse"][stage] += 1
     stats["検索結果"].update("行あり" if x["lines"] else "対応行なし" for x in cases)

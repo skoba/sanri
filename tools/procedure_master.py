@@ -99,6 +99,9 @@ class Record:
     ref_item: int
     changed_on: date
     abolished_on: date
+    age_kind: str
+    age_bounds: tuple[str, str]
+    reduction_facility: int
     facility_codes: tuple[int, ...]
     age_additions: tuple[tuple[str, str, int], ...]
     addition_key: tuple[int, str]
@@ -164,6 +167,9 @@ def parse_row(row: list[str]) -> Record:
         ref_item=int(cell(99, r"[0-9]{2}")),
         changed_on=changed,
         abolished_on=abolished,
+        age_kind=cell(40, r"[012]"),
+        age_bounds=(cell(41, r"[0-9]{2}|AA"), cell(42, r"[0-9]{2}|AA|AE|B[6K]|MG")),
+        reduction_facility=int(cell(45, r"[0-9]{1,4}")),
         facility_codes=tuple(int(cell(i, r"[0-9]{1,4}")) for i in range(72, 82)),
         age_additions=tuple((cell(i, r"[0-9]{2}|AA|B[36FK]"), cell(i + 1, r"[0-9]{2}|AA|AE|B[36FK]|MG"),
                              int(cell(i + 2, r"0|1[0-9]{8}"))) for i in range(100, 112, 3)),
